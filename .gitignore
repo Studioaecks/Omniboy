@@ -1,0 +1,15 @@
+/target
+omniboy-data/
+/cores/
+
+# Games, saves and extracted game assets never belong in this repository.
+*.gb
+*.gbc
+*.gba
+*.nds
+*.3ds
+*.z64
+*.n64
+*.sav
+*.srm
+*.state
