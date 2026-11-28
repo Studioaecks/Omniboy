@@ -30,3 +30,35 @@ all = [
 # the trigger conditions are false again. That closes the in-game PC menu.
 hold = "b"
 max_frames = 600
+
+# The naming screen, so names can be typed on the real keyboard.
+[typing]
+active = [
+  { addr = 0xCC28, eq = 7 },     # wMaxMenuItem: the letter grid has 7 rows
+  { addr = 0xCC29, eq = 0xFF },  # wMenuWatchedKeys: the grid watches every button
+  { addr = 0xCC24, eq = 3 },     # wTopMenuItemY: the grid starts on screen row 3
+  { addr = 0xD72F, bit = 6 },    # wStatusFlags5: set while the naming screen is open
+]
+buffer = 0xCF4A      # wStringBuffer
+length = 0xCEE9      # wNamingScreenNameLength
+terminator = 0x50
+redraw = "b"
+submit = "start"
+max_len = 10
+short_len = 7        # player and rival names
+short_when = [ { addr = 0xD07C, lt = 2 } ]  # wNamingScreenType below NAME_MON_SCREEN
+upper = 0x80
+lower = 0xA0
+
+[typing.extra]
+" " = 0x7F
+"(" = 0x9A
+")" = 0x9B
+":" = 0x9C
+";" = 0x9D
+"-" = 0xE3
+"?" = 0xE6
+"!" = 0xE7
+"." = 0xE8
+"/" = 0xF3
+"," = 0xF4

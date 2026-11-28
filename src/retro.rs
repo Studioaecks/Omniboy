@@ -50,6 +50,8 @@ const ENV_GET_SYSTEM_DIRECTORY: c_uint = 9;
 const ENV_SET_PIXEL_FORMAT: c_uint = 10;
 const ENV_GET_SAVE_DIRECTORY: c_uint = 31;
 const ENV_SET_MEMORY_MAPS: c_uint = 36;
+/// Memory map flag: the core never changes this block, and nobody may.
+const MEMDESC_CONST: u64 = 1;
 const ENV_EXPERIMENTAL: c_uint = 0x10000;
 
 const DEVICE_JOYPAD: c_uint = 1;
@@ -124,6 +126,8 @@ struct Region {
     /// Address of the first byte in this process. Stored as a number so the
     /// shared slot can live in a static.
     base: usize,
+    /// False for read-only memory such as the game cartridge.
+    writable: bool,
 }
 
 type EnvironmentFn = unsafe extern "C" fn(c_uint, *mut c_void) -> bool;
@@ -194,6 +198,7 @@ unsafe extern "C" fn on_environment(cmd: c_uint, data: *mut c_void) -> bool {
                     start: d.start,
                     len: d.len,
                     base: d.ptr as usize + d.offset,
+                    writable: d.flags & MEMDESC_CONST == 0,
                 })
                 .collect();
             with_shared(|s| s.regions = regions).is_some()
@@ -511,6 +516,27 @@ impl Core {
             return self.system_ram().get(addr - 0xC000).copied();
         }
         None
+    }
+
+    /// Writes one byte of the console's memory by the address the game
+    /// itself uses. Only memory the core's map marks as writable can be
+    /// changed. Returns false when the address cannot be written.
+    pub fn write(&mut self, addr: u32, value: u8) -> bool {
+        let addr = addr as usize;
+        let region = with_shared(|s| {
+            s.regions
+                .iter()
+                .find(|r| addr >= r.start && addr - r.start < r.len)
+                .copied()
+        })
+        .flatten();
+        match region {
+            Some(r) if r.writable => {
+                unsafe { *((r.base + (addr - r.start)) as *mut u8) = value };
+                true
+            }
+            _ => false,
+        }
     }
 }
 

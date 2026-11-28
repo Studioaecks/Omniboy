@@ -8,6 +8,7 @@ use omniboy::handoff::{self, Mode};
 use omniboy::library::{self, Match, Platform};
 use omniboy::profile::{Profile, Watcher};
 use omniboy::retro::{self, Core, pad};
+use omniboy::typing::Typist;
 use omniboy::ui::{self, Canvas};
 use serde::{Deserialize, Serialize};
 use std::num::NonZeroU32;
@@ -16,7 +17,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
-use winit::event::{ElementState, WindowEvent};
+use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Fullscreen, Window, WindowId};
@@ -36,8 +37,10 @@ Usage: omniboy [GAME FILE] [OPTIONS]
   --windowed           Start in a window instead of fullscreen.
   -h, --help           Show this text.
 
-Keys: arrows move, X is A, Z is B, Enter is Start, Backspace is Select,
-Esc opens the Omniboy menu, F11 switches fullscreen.
+Keys: arrows or WASD move, Enter is A, Backspace is B, left Shift is
+Select, right Shift is Start, Esc opens the Omniboy menu, F11 switches
+fullscreen. On a naming screen, just type the name and press Enter.
+Mouse: left click is A, right click is B, hold left and drag to move.
 ";
 
 /// Frames of fade before the screen is handed over, and after it returns.
@@ -148,6 +151,7 @@ struct Session {
     core: Core,
     profile: Option<Profile>,
     watcher: Watcher,
+    typist: Typist,
     save_path: PathBuf,
     saved: Vec<u8>,
     /// One line about the game, shown in the menu.
@@ -199,6 +203,7 @@ impl Session {
             core,
             profile,
             watcher: Watcher::default(),
+            typist: Typist::default(),
             save_path,
             saved,
             label,
@@ -227,11 +232,106 @@ impl Session {
         }
     }
 
+    /// True while the game shows a naming screen Omniboy can type into.
+    fn naming(&self) -> bool {
+        match self.profile.as_ref().and_then(|p| p.typing.as_ref()) {
+            Some(t) => t.is_active(&|addr| self.core.read(addr)),
+            None => false,
+        }
+    }
+
+    /// Lets the typist enter the next typed character. Returns the buttons
+    /// it wants held this frame, or None when the player's input applies.
+    fn typist_step(&mut self) -> Option<u16> {
+        if !self.typist.is_busy() {
+            return None;
+        }
+        if !self.naming() {
+            self.typist.clear();
+            return None;
+        }
+        let Session {
+            core,
+            profile,
+            typist,
+            ..
+        } = self;
+        let spec = profile.as_ref()?.typing.as_ref()?;
+        // The core is read and written through one raw pointer here because
+        // the two closures cannot both borrow it. Neither outlives this call.
+        let core: *mut Core = core;
+        let read = |addr: u32| unsafe { (*core).read(addr) };
+        let mut write = |addr: u32, value: u8| unsafe { (*core).write(addr, value) };
+        typist.step(spec, &read, &mut write)
+    }
+
     fn pc_is_on(&self) -> bool {
         match &self.profile {
             Some(p) => p.pc_on.holds(&|addr| self.core.read(addr)),
             None => false,
         }
+    }
+}
+
+/// Mouse control. A left click is A, the right button is B, and holding
+/// the left button while dragging away from where it went down holds that
+/// direction.
+#[derive(Default)]
+struct Mouse {
+    at: (f64, f64),
+    /// Where the left button went down, while it is held.
+    origin: Option<(f64, f64)>,
+    /// The left button has been dragged, so letting go is not a click.
+    dragged: bool,
+    direction: u16,
+    right: bool,
+    /// Frames of A still to send for a click.
+    click: u32,
+}
+
+impl Mouse {
+    const CLICK_FRAMES: u32 = 6;
+
+    fn moved(&mut self, x: f64, y: f64, reach: f64) {
+        self.at = (x, y);
+        let Some((ox, oy)) = self.origin else { return };
+        let (dx, dy) = (x - ox, y - oy);
+        self.direction = if dx.abs().max(dy.abs()) < reach {
+            0
+        } else if dx.abs() > dy.abs() {
+            1 << if dx > 0.0 { pad::RIGHT } else { pad::LEFT }
+        } else {
+            1 << if dy > 0.0 { pad::DOWN } else { pad::UP }
+        };
+        self.dragged |= self.direction != 0;
+    }
+
+    fn button(&mut self, button: MouseButton, pressed: bool) {
+        match (button, pressed) {
+            (MouseButton::Left, true) => {
+                self.origin = Some(self.at);
+                self.dragged = false;
+            }
+            (MouseButton::Left, false) => {
+                if self.origin.take().is_some() && !self.dragged {
+                    self.click = Self::CLICK_FRAMES;
+                }
+                self.direction = 0;
+            }
+            (MouseButton::Right, _) => self.right = pressed,
+            _ => {}
+        }
+    }
+
+    fn buttons(&self) -> u16 {
+        self.direction
+            | if self.click > 0 { 1 << pad::A } else { 0 }
+            | if self.right { 1 << pad::B } else { 0 }
+    }
+
+    /// Call once per emulated frame.
+    fn tick(&mut self) {
+        self.click = self.click.saturating_sub(1);
     }
 }
 
@@ -277,6 +377,10 @@ struct App {
     /// A line for the player: an error, or a hint.
     note: Option<String>,
     keys: u16,
+    /// Typing on a naming screen: true from the first typed letter until
+    /// the player moves the letter cursor, so Enter confirms the name.
+    typed: bool,
+    mouse: Mouse,
     next_tick: Instant,
     frames_since_save: u32,
     #[cfg(feature = "audio")]
@@ -353,7 +457,9 @@ impl App {
         match self.screen {
             Screen::NeedGame | Screen::Menu { .. } => {}
             Screen::Playing => {
-                self.run_core(self.keys);
+                let injected = self.session.as_mut().and_then(|s| s.typist_step());
+                self.run_core(injected.unwrap_or(self.keys | self.mouse.buttons()));
+                self.mouse.tick();
                 let Some(s) = self.session.as_mut() else {
                     return;
                 };
@@ -465,26 +571,68 @@ impl App {
         el.exit();
     }
 
-    fn key(&mut self, code: KeyCode, pressed: bool, el: &ActiveEventLoop) {
-        let button = match code {
+    fn key(&mut self, code: KeyCode, pressed: bool, text: Option<&str>, el: &ActiveEventLoop) {
+        // On a naming screen the letter keys type, so they stop being
+        // buttons, and the Shift keys go back to being Shift.
+        let naming = pressed
+            && matches!(self.screen, Screen::Playing)
+            && self.session.as_ref().is_some_and(|s| s.naming());
+        let always = match code {
             KeyCode::ArrowUp => Some(pad::UP),
             KeyCode::ArrowDown => Some(pad::DOWN),
             KeyCode::ArrowLeft => Some(pad::LEFT),
             KeyCode::ArrowRight => Some(pad::RIGHT),
-            KeyCode::KeyX => Some(pad::A),
-            KeyCode::KeyZ => Some(pad::B),
-            KeyCode::Enter => Some(pad::START),
-            KeyCode::Backspace | KeyCode::ShiftRight => Some(pad::SELECT),
-            KeyCode::KeyA => Some(pad::L),
-            KeyCode::KeyS => Some(pad::R),
+            KeyCode::Enter | KeyCode::NumpadEnter => Some(pad::A),
+            KeyCode::Backspace => Some(pad::B),
             _ => None,
         };
-        if let Some(b) = button {
-            if pressed {
-                self.keys |= 1 << b;
-            } else {
-                self.keys &= !(1 << b);
+        let unless_naming = match code {
+            KeyCode::KeyW => Some(pad::UP),
+            KeyCode::KeyS => Some(pad::DOWN),
+            KeyCode::KeyA => Some(pad::LEFT),
+            KeyCode::KeyD => Some(pad::RIGHT),
+            KeyCode::ShiftLeft => Some(pad::SELECT),
+            KeyCode::ShiftRight => Some(pad::START),
+            KeyCode::KeyQ => Some(pad::L),
+            KeyCode::KeyE => Some(pad::R),
+            _ => None,
+        };
+        let mut button = always.or(if naming { None } else { unless_naming });
+        if pressed && !naming {
+            self.typed = false;
+        }
+        if naming {
+            let spec = self
+                .session
+                .as_ref()
+                .and_then(|s| s.profile.as_ref())
+                .and_then(|p| p.typing.clone());
+            if let (Some(spec), Some(s)) = (spec, self.session.as_mut()) {
+                if matches!(button, Some(pad::UP | pad::DOWN | pad::LEFT | pad::RIGHT)) {
+                    // Back to picking letters from the grid.
+                    self.typed = false;
+                } else if button == Some(pad::A) && self.typed {
+                    // After typing, Enter means "done", not "pick the
+                    // letter under the cursor".
+                    s.typist.submit(&spec);
+                    self.typed = false;
+                    button = None;
+                } else if let Some(ch) = text.and_then(|t| {
+                    let mut chars = t.chars();
+                    chars.next().filter(|_| chars.next().is_none())
+                }) && s.typist.type_char(&spec, ch)
+                {
+                    self.typed = true;
+                }
             }
+        }
+        if pressed {
+            if let Some(b) = button {
+                self.keys |= 1 << b;
+            }
+        } else if let Some(b) = always.or(unless_naming) {
+            // A release always lets go, whatever screen the game is on now.
+            self.keys &= !(1 << b);
         }
         if !pressed {
             return;
@@ -514,8 +662,8 @@ impl App {
                 selected,
                 confirm_power,
             } => {
-                let accept = matches!(code, KeyCode::KeyX | KeyCode::Enter);
-                let back = matches!(code, KeyCode::KeyZ | KeyCode::Escape);
+                let accept = matches!(code, KeyCode::Enter | KeyCode::NumpadEnter);
+                let back = matches!(code, KeyCode::Backspace | KeyCode::Escape);
                 if confirm_power {
                     if accept {
                         self.save();
@@ -537,12 +685,12 @@ impl App {
                     }
                 } else if back {
                     self.screen = Screen::Playing;
-                } else if code == KeyCode::ArrowUp {
+                } else if matches!(code, KeyCode::ArrowUp | KeyCode::KeyW) {
                     self.screen = Screen::Menu {
                         selected: (selected + MENU.len() - 1) % MENU.len(),
                         confirm_power,
                     };
-                } else if code == KeyCode::ArrowDown {
+                } else if matches!(code, KeyCode::ArrowDown | KeyCode::KeyS) {
                     self.screen = Screen::Menu {
                         selected: (selected + 1) % MENU.len(),
                         confirm_power,
@@ -634,7 +782,12 @@ impl App {
                 }
                 if confirm_power {
                     c.text_centred(by + 4 * line, scale, ui::CREAM, "Power off the computer?");
-                    c.text_centred(by + 6 * line, scale, ui::YELLOW, "X  yes        Z  no");
+                    c.text_centred(
+                        by + 6 * line,
+                        scale,
+                        ui::YELLOW,
+                        "Enter  yes     Backspace  no",
+                    );
                 } else {
                     for (i, item) in MENU.iter().enumerate() {
                         let y = by + (4 + i as i32) * line;
@@ -737,12 +890,44 @@ impl ApplicationHandler for App {
                     self.come_back();
                 }
             }
-            WindowEvent::Focused(false) => self.keys = 0,
+            WindowEvent::Focused(false) => {
+                self.keys = 0;
+                self.mouse = Mouse::default();
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                let reach = self
+                    .gfx
+                    .as_ref()
+                    .map_or(24.0, |g| 24.0 * g.window.scale_factor());
+                self.mouse.moved(position.x, position.y, reach);
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                let pressed = state == ElementState::Pressed;
+                if matches!(self.screen, Screen::Menu { .. }) {
+                    // In the Omniboy menu a click is Enter or Backspace.
+                    let code = match button {
+                        MouseButton::Left => Some(KeyCode::Enter),
+                        MouseButton::Right => Some(KeyCode::Backspace),
+                        _ => None,
+                    };
+                    if let (Some(code), true) = (code, pressed) {
+                        self.key(code, true, None, el);
+                        self.key(code, false, None, el);
+                    }
+                } else {
+                    self.mouse.button(button, pressed);
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 if let PhysicalKey::Code(code) = event.physical_key
                     && !event.repeat
                 {
-                    self.key(code, event.state == ElementState::Pressed, el);
+                    self.key(
+                        code,
+                        event.state == ElementState::Pressed,
+                        event.text.as_deref(),
+                        el,
+                    );
                 }
             }
             WindowEvent::RedrawRequested => {
@@ -795,6 +980,8 @@ fn main() -> Result<()> {
         screen: Screen::NeedGame,
         note: None,
         keys: 0,
+        typed: false,
+        mouse: Mouse::default(),
         next_tick: Instant::now(),
         frames_since_save: 0,
         #[cfg(feature = "audio")]
@@ -803,4 +990,53 @@ fn main() -> Result<()> {
     let event_loop = EventLoop::new()?;
     event_loop.run_app(&mut app)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_click_without_moving_is_a_short_press_of_a() {
+        let mut m = Mouse::default();
+        m.moved(100.0, 100.0, 24.0);
+        m.button(MouseButton::Left, true);
+        assert_eq!(m.buttons(), 0, "nothing until the button is let go");
+        m.button(MouseButton::Left, false);
+        assert_eq!(m.buttons(), 1 << pad::A);
+        for _ in 0..Mouse::CLICK_FRAMES {
+            m.tick();
+        }
+        assert_eq!(m.buttons(), 0);
+    }
+
+    #[test]
+    fn dragging_holds_a_direction_and_is_not_a_click() {
+        let mut m = Mouse::default();
+        m.moved(100.0, 100.0, 24.0);
+        m.button(MouseButton::Left, true);
+        m.moved(110.0, 100.0, 24.0);
+        assert_eq!(m.buttons(), 0, "inside the dead zone");
+        m.moved(160.0, 110.0, 24.0);
+        assert_eq!(m.buttons(), 1 << pad::RIGHT);
+        m.moved(100.0, 30.0, 24.0);
+        assert_eq!(m.buttons(), 1 << pad::UP);
+        m.button(MouseButton::Left, false);
+        assert_eq!(m.buttons(), 0, "letting go after a drag does not press A");
+    }
+
+    #[test]
+    fn right_button_is_b_while_held() {
+        let mut m = Mouse::default();
+        m.button(MouseButton::Right, true);
+        assert_eq!(m.buttons(), 1 << pad::B);
+        m.button(MouseButton::Right, false);
+        assert_eq!(m.buttons(), 0);
+    }
+
+    #[test]
+    fn long_text_is_shortened_and_kept_ascii() {
+        assert_eq!(fit("Pokémon", 20), "Pok?mon");
+        assert_eq!(fit("abcdefghij", 6), "abc...");
+    }
 }

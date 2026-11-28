@@ -17,6 +17,8 @@ pub struct Profile {
     pub pc_on: Trigger,
     #[serde(default)]
     pub on_return: Option<OnReturn>,
+    #[serde(default)]
+    pub typing: Option<Typing>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -33,6 +35,97 @@ pub struct Condition {
     pub eq: Option<u8>,
     #[serde(default)]
     pub bit: Option<u8>,
+    /// True when the byte is lower than this.
+    #[serde(default)]
+    pub lt: Option<u8>,
+}
+
+/// How the game's naming screen works, so names can be typed on the real
+/// keyboard. See `typing.rs`.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Typing {
+    /// Conditions that all hold while the naming screen is open.
+    pub active: Vec<Condition>,
+    /// Address of the name being entered.
+    pub buffer: u32,
+    /// Address of the game's own count of entered letters.
+    pub length: u32,
+    /// Byte that ends a name.
+    pub terminator: u8,
+    /// Button that makes the game redraw the name. With the count at zero
+    /// it must do nothing else.
+    pub redraw: String,
+    /// Button that confirms the name.
+    pub submit: String,
+    /// Most letters a name can have.
+    pub max_len: u8,
+    /// A shorter limit that applies while `short_when` holds.
+    #[serde(default)]
+    pub short_len: Option<u8>,
+    #[serde(default)]
+    pub short_when: Vec<Condition>,
+    /// Game character code of "A" and of "a". The alphabet follows in order.
+    pub upper: u8,
+    pub lower: u8,
+    /// Other characters and their codes.
+    #[serde(default)]
+    pub extra: std::collections::BTreeMap<String, u8>,
+}
+
+impl Typing {
+    pub fn is_active(&self, read: &dyn Fn(u32) -> Option<u8>) -> bool {
+        all_hold(&self.active, read)
+    }
+
+    /// The letter limit that applies right now.
+    pub fn limit(&self, read: &dyn Fn(u32) -> Option<u8>) -> u8 {
+        match self.short_len {
+            Some(short) if !self.short_when.is_empty() && all_hold(&self.short_when, read) => short,
+            _ => self.max_len,
+        }
+    }
+
+    /// The game's code for a typed character, if it has one.
+    pub fn code_for(&self, ch: char) -> Option<u8> {
+        match ch {
+            'A'..='Z' => Some(self.upper + (ch as u8 - b'A')),
+            'a'..='z' => Some(self.lower + (ch as u8 - b'a')),
+            _ => self.extra.get(ch.encode_utf8(&mut [0; 4]) as &str).copied(),
+        }
+    }
+}
+
+fn check_conditions(id: &str, conditions: &[Condition]) -> anyhow::Result<()> {
+    for c in conditions {
+        let given = [c.eq.is_some(), c.bit.is_some(), c.lt.is_some()]
+            .iter()
+            .filter(|&&x| x)
+            .count();
+        anyhow::ensure!(
+            given == 1,
+            "profile {}: condition at {:#06x} needs exactly one of `eq`, `bit` or `lt`",
+            id,
+            c.addr
+        );
+        if let Some(b) = c.bit {
+            anyhow::ensure!(b < 8, "profile {}: bit {} is out of range", id, b);
+        }
+    }
+    Ok(())
+}
+
+/// True when every condition holds. An address the core cannot read counts
+/// as false.
+pub fn all_hold(conditions: &[Condition], read: &dyn Fn(u32) -> Option<u8>) -> bool {
+    conditions.iter().all(|c| match read(c.addr) {
+        None => false,
+        Some(v) => match (c.eq, c.bit, c.lt) {
+            (Some(e), _, _) => v == e,
+            (_, Some(b), _) => v & (1 << b) != 0,
+            (_, _, Some(l)) => v < l,
+            _ => false,
+        },
+    })
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -54,16 +147,15 @@ impl Profile {
             "profile {} has an empty trigger",
             p.id
         );
-        for c in &p.pc_on.all {
+        check_conditions(&p.id, &p.pc_on.all)?;
+        if let Some(t) = &p.typing {
             anyhow::ensure!(
-                c.eq.is_some() != c.bit.is_some(),
-                "profile {}: condition at {:#06x} needs exactly one of `eq` or `bit`",
-                p.id,
-                c.addr
+                !t.active.is_empty(),
+                "profile {}: typing needs `active` conditions",
+                p.id
             );
-            if let Some(b) = c.bit {
-                anyhow::ensure!(b < 8, "profile {}: bit {} is out of range", p.id, b);
-            }
+            check_conditions(&p.id, &t.active)?;
+            check_conditions(&p.id, &t.short_when)?;
         }
         Ok(p)
     }
@@ -77,17 +169,8 @@ impl Profile {
 }
 
 impl Trigger {
-    /// True when every condition holds. An address the core cannot read
-    /// counts as false.
     pub fn holds(&self, read: &dyn Fn(u32) -> Option<u8>) -> bool {
-        self.all.iter().all(|c| match read(c.addr) {
-            None => false,
-            Some(v) => match (c.eq, c.bit) {
-                (Some(e), _) => v == e,
-                (_, Some(b)) => v & (1 << b) != 0,
-                _ => false,
-            },
-        })
+        all_hold(&self.all, read)
     }
 }
 

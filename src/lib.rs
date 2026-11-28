@@ -4,4 +4,5 @@ pub mod handoff;
 pub mod library;
 pub mod profile;
 pub mod retro;
+pub mod typing;
 pub mod ui;
