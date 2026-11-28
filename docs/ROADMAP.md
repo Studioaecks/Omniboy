@@ -22,7 +22,10 @@ Two rules hold for every version:
 - [x] First run on Windows: the bedroom PC loop works.
 - [x] Keyboard layout that leaves the letters free, WASD, mouse control.
 - [x] Type names on the real keyboard.
-- [ ] Controller support.
+- [x] Controller support (not yet tried with a real controller).
+- [x] Red and Blue profiles.
+- [x] Windows: one account can sign in to the game in place of a desktop,
+      with a way back.
 
 ## v1.0: the game is the way in
 

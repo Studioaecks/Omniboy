@@ -27,7 +27,7 @@ jobs:
 
       - name: Install Linux build packages
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev cmake
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev cmake
 
       # The end-to-end test needs a real emulator core. Building mGBA from
       # source is quick on Linux, so the test runs there. The game it runs

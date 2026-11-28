@@ -3,7 +3,11 @@
 use serde::Deserialize;
 
 /// Profiles compiled into the binary. They are plain data, see `profiles/`.
-const BUILT_IN: &[&str] = &[include_str!("../profiles/yellow.toml")];
+const BUILT_IN: &[&str] = &[
+    include_str!("../profiles/yellow.toml"),
+    include_str!("../profiles/red.toml"),
+    include_str!("../profiles/blue.toml"),
+];
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Profile {
@@ -197,7 +201,17 @@ mod tests {
     #[test]
     fn built_in_profiles_parse() {
         let all = Profile::built_in();
-        assert!(all.iter().any(|p| p.id == "yellow"));
+        let ids: Vec<&str> = all.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["yellow", "red", "blue"]);
+        // No two profiles may claim the same game.
+        let mut hashes: Vec<&String> = all.iter().flat_map(|p| &p.sha1).collect();
+        let mut titles: Vec<&String> = all.iter().filter_map(|p| p.header_title.as_ref()).collect();
+        let (h, t) = (hashes.len(), titles.len());
+        hashes.sort();
+        hashes.dedup();
+        titles.sort();
+        titles.dedup();
+        assert_eq!((hashes.len(), titles.len()), (h, t));
     }
 
     #[test]

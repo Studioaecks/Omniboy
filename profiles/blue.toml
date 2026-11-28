@@ -1,0 +1,50 @@
+# Omniboy game profile. See yellow.toml for what each part means.
+# Addresses come from the public symbol files of the pret/pokered
+# disassembly project.
+
+id = "blue"
+label = "Blue Version"
+platform = "gb"
+sha1 = ["d7037c83e1ae5b39bde3c30787637ba1d4c48ce2"]
+header_title = "POKEMON BLUE"
+
+[pc_on]
+all = [
+  { addr = 0xD35E, eq = 0x26 },  # wCurMap == REDS_HOUSE_2F
+  { addr = 0xCD60, bit = 5 },    # wMiscFlags: the player's PC menu is open
+]
+
+[on_return]
+hold = "b"
+max_frames = 600
+
+[typing]
+active = [
+  { addr = 0xCC28, eq = 7 },     # wMaxMenuItem
+  { addr = 0xCC29, eq = 0xFF },  # wMenuWatchedKeys
+  { addr = 0xCC24, eq = 3 },     # wTopMenuItemY
+  { addr = 0xD730, bit = 6 },    # wStatusFlags5
+]
+buffer = 0xCF4B      # wStringBuffer
+length = 0xCEE9      # wNamingScreenNameLength
+terminator = 0x50
+redraw = "b"
+submit = "start"
+max_len = 10
+short_len = 7
+short_when = [ { addr = 0xD07D, lt = 2 } ]  # wNamingScreenType
+upper = 0x80
+lower = 0xA0
+
+[typing.extra]
+" " = 0x7F
+"(" = 0x9A
+")" = 0x9B
+":" = 0x9C
+";" = 0x9D
+"-" = 0xE3
+"?" = 0xE6
+"!" = 0xE7
+"." = 0xE8
+"/" = 0xF3
+"," = 0xF4

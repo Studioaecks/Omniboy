@@ -1,10 +1,15 @@
 //! The Omniboy program: window, timing, input, and the bedroom PC loop.
 
+// A released Windows build has no console window. Messages go to the log.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 #[cfg(feature = "audio")]
 mod audio;
+#[cfg(feature = "gamepad")]
+mod gamepad;
 
 use anyhow::{Context as _, Result, bail};
-use omniboy::handoff::{self, Mode};
+use omniboy::handoff::{self, Mode, account};
 use omniboy::library::{self, Match, Platform};
 use omniboy::profile::{Profile, Watcher};
 use omniboy::retro::{self, Core, pad};
@@ -21,6 +26,27 @@ use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Fullscreen, Window, WindowId};
+
+/// Where messages are also written, since a windowed program may have no
+/// console to print to.
+static LOG: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+fn report_line(line: String) {
+    eprintln!("{line}");
+    if let Some(path) = LOG.get()
+        && let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+    {
+        use std::io::Write;
+        let _ = writeln!(file, "{line}");
+    }
+}
+
+macro_rules! report {
+    ($($arg:tt)*) => { report_line(format!($($arg)*)) };
+}
 
 const HELP: &str = "\
 Omniboy
@@ -41,6 +67,8 @@ Keys: arrows or WASD move, Enter is A, Backspace is B, left Shift is
 Select, right Shift is Start, Esc opens the Omniboy menu, F11 switches
 fullscreen. On a naming screen, just type the name and press Enter.
 Mouse: left click is A, right click is B, hold left and drag to move.
+Controller: bottom face button is A, right one is B, Start and Select as
+labelled. Start and Select together open the Omniboy menu.
 ";
 
 /// Frames of fade before the screen is handed over, and after it returns.
@@ -228,7 +256,7 @@ impl Session {
         });
         match written {
             Ok(()) => self.saved = now,
-            Err(e) => eprintln!("could not write the save: {e}"),
+            Err(e) => report!("could not write the save: {e}"),
         }
     }
 
@@ -335,7 +363,67 @@ impl Mouse {
     }
 }
 
-const MENU: [&str; 3] = ["Back to game", "Save and quit", "Power off"];
+/// An entry of the Omniboy menu.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Item {
+    Back,
+    Quit,
+    SignOut,
+    PowerOff,
+    BecomeDesktop,
+    RestoreDesktop,
+}
+
+impl Item {
+    fn label(self) -> &'static str {
+        match self {
+            Item::Back => "Back to game",
+            Item::Quit => "Save and quit",
+            Item::SignOut => "Save and sign out",
+            Item::PowerOff => "Power off",
+            Item::BecomeDesktop => "Start in the game",
+            Item::RestoreDesktop => "Start in the desktop",
+        }
+    }
+
+    /// What to ask before doing it. None means it happens at once.
+    fn question(self) -> Option<[&'static str; 3]> {
+        match self {
+            Item::PowerOff => Some(["", "Power off the computer?", ""]),
+            Item::BecomeDesktop => Some([
+                "This account will sign in",
+                "to the game, not a desktop.",
+                "Use a spare account.",
+            ]),
+            Item::RestoreDesktop => Some([
+                "This account will sign in",
+                "to its normal desktop again.",
+                "",
+            ]),
+            _ => None,
+        }
+    }
+}
+
+/// The menu for this situation. `as_desktop` is true when Omniboy is what
+/// this account signs in to.
+fn menu_items(as_desktop: bool) -> Vec<Item> {
+    let mut items = vec![Item::Back];
+    items.push(if as_desktop {
+        Item::SignOut
+    } else {
+        Item::Quit
+    });
+    items.push(Item::PowerOff);
+    if account::SUPPORTED {
+        items.push(if as_desktop {
+            Item::RestoreDesktop
+        } else {
+            Item::BecomeDesktop
+        });
+    }
+    items
+}
 
 enum Screen {
     /// No game is running. Waiting for one to be dropped on the window.
@@ -343,7 +431,7 @@ enum Screen {
     Playing,
     Menu {
         selected: usize,
-        confirm_power: bool,
+        confirm: Option<Item>,
     },
     /// The bedroom PC was switched on: fading out.
     Leaving {
@@ -377,6 +465,13 @@ struct App {
     /// A line for the player: an error, or a hint.
     note: Option<String>,
     keys: u16,
+    /// Buttons held on controllers, and what was held a frame earlier.
+    pad_keys: u16,
+    pad_before: u16,
+    #[cfg(feature = "gamepad")]
+    gamepads: Option<gamepad::Gamepads>,
+    /// True when this account signs in to Omniboy instead of a desktop.
+    as_desktop: bool,
     /// Typing on a naming screen: true from the first typed letter until
     /// the player moves the letter cursor, so Enter confirms the name.
     typed: bool,
@@ -397,7 +492,7 @@ impl App {
                 #[cfg(feature = "audio")]
                 {
                     self.audio = audio::Audio::open(session.core.sample_rate)
-                        .map_err(|e| eprintln!("no sound: {e}"))
+                        .map_err(|e| report!("no sound: {e}"))
                         .ok();
                 }
                 self.config.game = Some(game.to_path_buf());
@@ -407,7 +502,7 @@ impl App {
                 self.note = None;
             }
             Err(e) => {
-                eprintln!("{e:#}");
+                report!("{e:#}");
                 self.note = Some(format!("{e:#}"));
                 self.screen = Screen::NeedGame;
             }
@@ -454,11 +549,12 @@ impl App {
 
     /// Advances Omniboy by one frame.
     fn tick(&mut self, el: &ActiveEventLoop) {
+        self.poll_gamepads(el);
         match self.screen {
             Screen::NeedGame | Screen::Menu { .. } => {}
             Screen::Playing => {
                 let injected = self.session.as_mut().and_then(|s| s.typist_step());
-                self.run_core(injected.unwrap_or(self.keys | self.mouse.buttons()));
+                self.run_core(injected.unwrap_or(self.keys | self.pad_keys | self.mouse.buttons()));
                 self.mouse.tick();
                 let Some(s) = self.session.as_mut() else {
                     return;
@@ -525,6 +621,95 @@ impl App {
         let _ = el;
     }
 
+    /// Reads the controllers. In the game their buttons are simply held. In
+    /// Omniboy's own menu a fresh press acts like the matching key.
+    fn poll_gamepads(&mut self, el: &ActiveEventLoop) {
+        #[cfg(feature = "gamepad")]
+        {
+            self.pad_before = self.pad_keys;
+            self.pad_keys = self.gamepads.as_mut().map_or(0, |g| g.buttons());
+        }
+        let fresh = self.pad_keys & !self.pad_before;
+        if fresh == 0 {
+            return;
+        }
+        let both = (1 << pad::START) | (1 << pad::SELECT);
+        match self.screen {
+            Screen::Playing if self.pad_keys & both == both => {
+                self.key(KeyCode::Escape, true, None, el)
+            }
+            Screen::Menu { .. } => {
+                let keys = [
+                    (pad::UP, KeyCode::ArrowUp),
+                    (pad::DOWN, KeyCode::ArrowDown),
+                    (pad::A, KeyCode::Enter),
+                    (pad::B, KeyCode::Backspace),
+                ];
+                for (button, code) in keys {
+                    if fresh & (1 << button) != 0 {
+                        self.key(code, true, None, el);
+                        self.key(code, false, None, el);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Does what a menu entry says, after any question was answered yes.
+    fn choose(&mut self, item: Item, el: &ActiveEventLoop) {
+        let failed = |what: &str, e: std::io::Error| Some(format!("Could not {what}: {e}"));
+        self.note = match item {
+            Item::Back => None,
+            Item::Quit => {
+                self.quit(el);
+                return;
+            }
+            Item::SignOut => {
+                self.save();
+                match account::sign_out() {
+                    Ok(()) => {
+                        self.quit(el);
+                        return;
+                    }
+                    Err(e) => failed("sign out", e),
+                }
+            }
+            Item::PowerOff => {
+                self.save();
+                match handoff::power_off() {
+                    Ok(()) => {
+                        self.quit(el);
+                        return;
+                    }
+                    Err(e) => failed("power off", e),
+                }
+            }
+            Item::BecomeDesktop => match account::become_desktop() {
+                Ok(()) => {
+                    self.as_desktop = true;
+                    self.mode = Mode::Login;
+                    Some("Done. It starts at your next sign-in.".into())
+                }
+                Err(e) => failed("change the setting", e),
+            },
+            Item::RestoreDesktop => match account::restore() {
+                Ok(()) => {
+                    self.as_desktop = false;
+                    Some("Done. Sign out and in for your desktop.".into())
+                }
+                Err(e) => failed("change the setting", e),
+            },
+        };
+        self.screen = match item {
+            Item::Back => Screen::Playing,
+            _ => Screen::Menu {
+                selected: 0,
+                confirm: None,
+            },
+        };
+    }
+
     /// Gives the screen to the real computer.
     fn hand_over(&mut self) {
         if self.mode == Mode::Login {
@@ -537,7 +722,7 @@ impl App {
                     return;
                 }
                 Err(e) => {
-                    eprintln!("login handoff failed ({e}), stepping aside to the desktop instead")
+                    report!("login handoff failed ({e}), stepping aside to the desktop instead")
                 }
             }
             self.mode = Mode::Desktop;
@@ -652,59 +837,66 @@ impl App {
         match self.screen {
             Screen::Playing if code == KeyCode::Escape => {
                 self.silence();
+                self.note = None;
                 self.screen = Screen::Menu {
                     selected: 0,
-                    confirm_power: false,
+                    confirm: None,
                 };
             }
-            Screen::NeedGame if code == KeyCode::Escape => self.quit(el),
-            Screen::Menu {
-                selected,
-                confirm_power,
-            } => {
+            // With Omniboy as the account's desktop there is nothing behind
+            // it, so a missing game must not strand the player here.
+            Screen::NeedGame if self.as_desktop && code == KeyCode::Delete => {
+                self.note = match account::restore() {
+                    Ok(()) => {
+                        self.as_desktop = false;
+                        Some("Normal desktop restored. Press Esc to sign out.".into())
+                    }
+                    Err(e) => Some(format!("Could not change the setting: {e}")),
+                };
+            }
+            Screen::NeedGame if code == KeyCode::Escape => {
+                if account::is_desktop() || self.as_desktop {
+                    self.choose(Item::SignOut, el);
+                } else {
+                    self.quit(el);
+                }
+            }
+            Screen::Menu { selected, confirm } => {
+                let items = menu_items(self.as_desktop);
                 let accept = matches!(code, KeyCode::Enter | KeyCode::NumpadEnter);
                 let back = matches!(code, KeyCode::Backspace | KeyCode::Escape);
-                if confirm_power {
+                if let Some(item) = confirm {
                     if accept {
-                        self.save();
-                        match handoff::power_off() {
-                            Ok(()) => self.quit(el),
-                            Err(e) => {
-                                self.note = Some(format!("Could not power off: {e}"));
-                                self.screen = Screen::Menu {
-                                    selected,
-                                    confirm_power: false,
-                                };
-                            }
-                        }
+                        self.choose(item, el);
                     } else if back {
                         self.screen = Screen::Menu {
                             selected,
-                            confirm_power: false,
+                            confirm: None,
                         };
                     }
                 } else if back {
                     self.screen = Screen::Playing;
                 } else if matches!(code, KeyCode::ArrowUp | KeyCode::KeyW) {
+                    let selected = (selected + items.len() - 1) % items.len();
                     self.screen = Screen::Menu {
-                        selected: (selected + MENU.len() - 1) % MENU.len(),
-                        confirm_power,
+                        selected,
+                        confirm: None,
                     };
                 } else if matches!(code, KeyCode::ArrowDown | KeyCode::KeyS) {
+                    let selected = (selected + 1) % items.len();
                     self.screen = Screen::Menu {
-                        selected: (selected + 1) % MENU.len(),
-                        confirm_power,
+                        selected,
+                        confirm: None,
                     };
                 } else if accept {
-                    match selected {
-                        0 => self.screen = Screen::Playing,
-                        1 => self.quit(el),
-                        _ => {
-                            self.screen = Screen::Menu {
-                                selected,
-                                confirm_power: true,
-                            }
-                        }
+                    let item = items[selected.min(items.len() - 1)];
+                    if item.question().is_some() {
+                        self.screen = Screen::Menu {
+                            selected,
+                            confirm: Some(item),
+                        };
+                    } else {
+                        self.choose(item, el);
                     }
                 }
             }
@@ -760,13 +952,15 @@ impl App {
                     ui::SHADE,
                     "Use a game you dumped from your own cartridge",
                 );
-                c.text_centred(mid + 3 * line, scale, ui::SHADE, "Esc to quit");
+                let hint = if self.as_desktop {
+                    "Esc to sign out   Delete for the normal desktop"
+                } else {
+                    "Esc to quit"
+                };
+                c.text_centred(mid + 3 * line, scale, ui::SHADE, hint);
             }
-            Screen::Menu {
-                selected,
-                confirm_power,
-            } => {
-                let (bw, bh) = (240 * scale, 9 * line);
+            Screen::Menu { selected, confirm } => {
+                let (bw, bh) = (240 * scale, 10 * line);
                 let (bx, by) = ((c.width as i32 - bw) / 2, mid - bh / 2);
                 c.rect(
                     bx - 2 * scale,
@@ -780,22 +974,24 @@ impl App {
                 if let Some(s) = &self.session {
                     c.text_centred(by + 5 * line / 2, scale, ui::SHADE, &fit(&s.label, 28));
                 }
-                if confirm_power {
-                    c.text_centred(by + 4 * line, scale, ui::CREAM, "Power off the computer?");
+                if let Some(lines) = confirm.and_then(Item::question) {
+                    for (i, text) in lines.iter().enumerate() {
+                        c.text_centred(by + (4 + i as i32) * line, scale, ui::CREAM, text);
+                    }
                     c.text_centred(
-                        by + 6 * line,
+                        by + 8 * line,
                         scale,
                         ui::YELLOW,
                         "Enter  yes     Backspace  no",
                     );
                 } else {
-                    for (i, item) in MENU.iter().enumerate() {
+                    for (i, item) in menu_items(self.as_desktop).iter().enumerate() {
                         let y = by + (4 + i as i32) * line;
                         let colour = if i == selected { ui::YELLOW } else { ui::CREAM };
                         if i == selected {
                             c.text(bx + 4 * line / 2, y, scale, colour, ">");
                         }
-                        c.text(bx + 4 * line, y, scale, colour, item);
+                        c.text(bx + 4 * line, y, scale, colour, item.label());
                     }
                 }
             }
@@ -860,7 +1056,7 @@ impl ApplicationHandler for App {
         match made {
             Ok(g) => self.gfx = Some(g),
             Err(e) => {
-                eprintln!("could not open a window: {e:#}");
+                report!("could not open a window: {e:#}");
                 el.exit();
                 return;
             }
@@ -932,7 +1128,7 @@ impl ApplicationHandler for App {
             }
             WindowEvent::RedrawRequested => {
                 if let Err(e) = self.draw() {
-                    eprintln!("drawing failed: {e:#}");
+                    report!("drawing failed: {e:#}");
                 }
             }
             _ => {}
@@ -966,10 +1162,18 @@ fn main() -> Result<()> {
     };
     let places = Places::find()?;
     let config = places.load_config();
-    let mode = options
-        .handoff
-        .or_else(|| config.handoff.as_deref().and_then(Mode::parse))
-        .unwrap_or(Mode::Desktop);
+    let _ = LOG.set(places.data.join("omniboy.log"));
+    let as_desktop = account::is_desktop();
+    // With no desktop behind it, the only place to hand the screen to is
+    // the login screen.
+    let mode = if as_desktop {
+        Mode::Login
+    } else {
+        options
+            .handoff
+            .or_else(|| config.handoff.as_deref().and_then(Mode::parse))
+            .unwrap_or(Mode::Desktop)
+    };
     let mut app = App {
         places,
         options,
@@ -980,6 +1184,11 @@ fn main() -> Result<()> {
         screen: Screen::NeedGame,
         note: None,
         keys: 0,
+        pad_keys: 0,
+        pad_before: 0,
+        #[cfg(feature = "gamepad")]
+        gamepads: gamepad::Gamepads::open(),
+        as_desktop,
         typed: false,
         mouse: Mouse::default(),
         next_tick: Instant::now(),
@@ -1038,5 +1247,41 @@ mod tests {
     fn long_text_is_shortened_and_kept_ascii() {
         assert_eq!(fit("Pokémon", 20), "Pok?mon");
         assert_eq!(fit("abcdefghij", 6), "abc...");
+    }
+}
+
+#[cfg(test)]
+mod menu_tests {
+    use super::*;
+
+    #[test]
+    fn menu_fits_the_situation() {
+        let normal = menu_items(false);
+        assert_eq!(&normal[..3], [Item::Back, Item::Quit, Item::PowerOff]);
+        let desktop = menu_items(true);
+        assert_eq!(&desktop[..3], [Item::Back, Item::SignOut, Item::PowerOff]);
+        assert_eq!(normal.contains(&Item::BecomeDesktop), account::SUPPORTED);
+        assert_eq!(desktop.contains(&Item::RestoreDesktop), account::SUPPORTED);
+        assert!(
+            !desktop.contains(&Item::Quit),
+            "quitting would leave an empty screen"
+        );
+    }
+
+    #[test]
+    fn menu_text_fits_the_box() {
+        for item in [
+            Item::Back,
+            Item::Quit,
+            Item::SignOut,
+            Item::PowerOff,
+            Item::BecomeDesktop,
+            Item::RestoreDesktop,
+        ] {
+            assert!(item.label().len() <= 22, "{}", item.label());
+            for line in item.question().into_iter().flatten() {
+                assert!(line.len() <= 29, "{line}");
+            }
+        }
     }
 }

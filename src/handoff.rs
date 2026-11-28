@@ -125,6 +125,119 @@ pub fn power_off() -> io::Result<()> {
     }
 }
 
+/// Making Omniboy the "desktop" of the account it runs in.
+///
+/// Windows starts one program after sign-in to act as the desktop. Each
+/// account can name its own, and an account may change its own setting
+/// without administrator rights. Pointing that setting at Omniboy means the
+/// account signs in straight to the game. Only the current account is
+/// touched, and `restore` puts it back.
+pub mod account {
+    use std::io;
+
+    pub const SUPPORTED: bool = cfg!(windows);
+
+    #[cfg(windows)]
+    const KEY: &str = r"HKCU\Software\Microsoft\Windows NT\CurrentVersion\Winlogon";
+
+    #[cfg(windows)]
+    fn reg(args: &[&str]) -> io::Result<std::process::Output> {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        std::process::Command::new("reg")
+            .args(args)
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+    }
+
+    #[cfg(windows)]
+    fn done(out: std::process::Output) -> io::Result<()> {
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(io::Error::other(
+                String::from_utf8_lossy(&out.stderr).trim().to_string(),
+            ))
+        }
+    }
+
+    /// The command line Windows will run as this account's desktop.
+    pub fn shell_command(exe: &std::path::Path) -> String {
+        format!("\"{}\"", exe.display())
+    }
+
+    /// True when this account signs in to Omniboy instead of a desktop.
+    #[cfg(windows)]
+    pub fn is_desktop() -> bool {
+        let Ok(exe) = std::env::current_exe() else {
+            return false;
+        };
+        match reg(&["query", KEY, "/v", "Shell"]) {
+            Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout)
+                .to_lowercase()
+                .contains(&exe.display().to_string().to_lowercase()),
+            _ => false,
+        }
+    }
+
+    #[cfg(windows)]
+    pub fn become_desktop() -> io::Result<()> {
+        let exe = std::env::current_exe()?;
+        done(reg(&[
+            "add",
+            KEY,
+            "/v",
+            "Shell",
+            "/t",
+            "REG_SZ",
+            "/d",
+            &shell_command(&exe),
+            "/f",
+        ])?)
+    }
+
+    /// Gives the account its normal desktop back, from the next sign-in.
+    #[cfg(windows)]
+    pub fn restore() -> io::Result<()> {
+        done(reg(&["delete", KEY, "/v", "Shell", "/f"])?)
+    }
+
+    /// Signs this account out.
+    #[cfg(windows)]
+    pub fn sign_out() -> io::Result<()> {
+        use std::os::windows::process::CommandExt;
+        let status = std::process::Command::new("shutdown")
+            .args(["/l"])
+            .creation_flags(0x0800_0000)
+            .status()?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(io::Error::other(format!("shutdown exited with {status}")))
+        }
+    }
+
+    #[cfg(not(windows))]
+    pub fn is_desktop() -> bool {
+        false
+    }
+
+    #[cfg(not(windows))]
+    pub fn become_desktop() -> io::Result<()> {
+        Err(io::Error::other("not available on this system yet"))
+    }
+
+    #[cfg(not(windows))]
+    pub fn restore() -> io::Result<()> {
+        Err(io::Error::other("not available on this system yet"))
+    }
+
+    #[cfg(not(windows))]
+    pub fn sign_out() -> io::Result<()> {
+        Err(io::Error::other("not available on this system yet"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -134,5 +247,14 @@ mod tests {
         assert_eq!(Mode::parse("Desktop"), Some(Mode::Desktop));
         assert_eq!(Mode::parse("login"), Some(Mode::Login));
         assert_eq!(Mode::parse("overlay"), None);
+    }
+
+    #[test]
+    fn shell_command_quotes_paths_with_spaces() {
+        let exe = std::path::Path::new("C:/Games/My Omniboy/omniboy.exe");
+        assert_eq!(
+            account::shell_command(exe),
+            "\"C:/Games/My Omniboy/omniboy.exe\""
+        );
     }
 }
