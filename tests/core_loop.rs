@@ -86,4 +86,11 @@ fn bedroom_pc_trigger_fires_once_in_a_real_core() {
         !core.take_audio().is_empty(),
         "the core produced no sound samples"
     );
+
+    // Working memory can be written, the cartridge cannot.
+    assert!(core.write(0xCD60, 0x00));
+    assert_eq!(core.read(0xCD60), Some(0x00));
+    let entry = core.read(0x0101);
+    assert!(!core.write(0x0101, 0x55), "the game cartridge is read-only");
+    assert_eq!(core.read(0x0101), entry);
 }

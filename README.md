@@ -12,8 +12,8 @@ monster-collecting games for Game Boy. More games follow by adding small
 profile files, see [profiles](profiles).
 
 > Status: milestone 1, early. The loop works end to end with a real
-> emulator core in automated tests. It has not had real-world testing on
-> Windows yet.
+> emulator core in automated tests, and the bedroom PC loop has been
+> confirmed on Windows with a real cartridge dump.
 
 ## Bring your own game
 
@@ -48,13 +48,20 @@ Everything Omniboy writes (settings, saves) goes in an `omniboy-data` folder
 beside the program. If a save file sits next to your game file, Omniboy
 copies it in on first start and never changes your original.
 
-| Key | Does |
+| Input | Does |
 | --- | --- |
-| Arrow keys | Move |
-| X / Z | A / B |
-| Enter / Backspace | Start / Select |
+| Arrow keys or W A S D | Move |
+| Enter / Backspace | A (accept) / B (back) |
+| Left Shift / Right Shift | Select / Start |
 | Esc | Omniboy menu: back to game, save and quit, power off |
 | F11 | Fullscreen on or off |
+| Left click / right click | A / B |
+| Hold left button and drag | Move in the direction you drag |
+
+**Typing names.** When the game asks for a name, type it on the keyboard and
+press Enter. Backspace deletes. The game's own letter grid still works with
+the arrow keys and Enter. Letter keys and Shift go back to being game
+buttons when the naming screen closes.
 
 ### What "switching on the PC" does
 
@@ -93,6 +100,7 @@ OMNIBOY_TEST_CORE=/path/to/mgba_libretro.so cargo test
 | Game library | `src/library.rs` | Recognises the game file by SHA-1 and by its header. |
 | Game profiles | `src/profile.rs`, `profiles/` | Per game: which memory values mean "the bedroom PC is on". Data only. |
 | Handoff | `src/handoff.rs` | Gives the screen to the real system and notices when the player is back. |
+| Typing | `src/typing.rs` | Enters names typed on the real keyboard into the game's naming screen. |
 | Program | `src/main.rs`, `src/ui.rs`, `src/audio.rs` | Window, timing, input, menu, sound. |
 
 Where this is going: [docs/ROADMAP.md](docs/ROADMAP.md).

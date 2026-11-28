@@ -19,7 +19,9 @@ Two rules hold for every version:
 - [x] Yellow Version profile: detect the bedroom PC being switched on.
 - [x] Hand the screen to the desktop or the login screen and take it back.
 - [x] Menu with save and quit, and power off.
-- [ ] Real-world testing on Windows.
+- [x] First run on Windows: the bedroom PC loop works.
+- [x] Keyboard layout that leaves the letters free, WASD, mouse control.
+- [x] Type names on the real keyboard.
 - [ ] Controller support.
 
 ## v1.0: the game is the way in
