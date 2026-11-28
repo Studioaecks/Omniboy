@@ -104,3 +104,12 @@ Two rules hold for every version:
 - One drive that boots almost any PC into a working machine with games,
   tools, a library, an assistant and a way to talk to other machines, with
   no internet and no subscriptions.
+- **The workshop.** Select any object in any game (the bed in your room, a
+  tree, a creature in the overworld, a character) and open it: save it,
+  change how it looks or behaves, and keep several versions to switch
+  between. Changes are stored as small add-ons beside your game, never
+  written into the game file itself.
+- **The share space.** An online place to publish and download workshop
+  creations. It hosts only what people made themselves: an add-on describes
+  changes and carries original artwork, and contains nothing copied from a
+  game, so it only works for someone who owns that game.
