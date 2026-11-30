@@ -22,8 +22,8 @@ header_title = "POKEMON SAPPAXPE"
 # conditions must hold for this many frames before they count.
 settle = 20
 # The PC counts as on while the "booted up the PC" message still shows.
-# When the player picks the game's own storage, this button is tapped once
-# to close that message.
+# When the player picks the game's own storage, this button is held while
+# the message prints and then pressed once more to close it.
 storage_tap = "a"
 any_of = [
   [ # A boy's room, in Brendan's house

@@ -16,6 +16,7 @@ use omniboy::retro::{self, Core, pad};
 use omniboy::typing::Typist;
 use omniboy::ui::{self, Canvas};
 use serde::{Deserialize, Serialize};
+use std::collections::VecDeque;
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -77,8 +78,15 @@ labelled. Start and Select together open the Omniboy menu.
 
 /// Frames of fade before the screen is handed over, and after it returns.
 const FADE_FRAMES: u32 = 30;
-/// Frames Omniboy holds a button when it taps one for the player.
-const TAP_FRAMES: u32 = 6;
+/// The presses that close a message the game is still printing. No frames
+/// are emulated while Omniboy's choice box is open, so the message has only
+/// just begun. Holding the button makes these games print at full speed
+/// whatever the text speed setting. Letting go and pressing once more then
+/// closes the finished message.
+fn close_message(button: u16) -> VecDeque<(u16, u32)> {
+    VecDeque::from([(button, 45), (0, 10), (button, 6)])
+}
+
 /// The battery save is written to disk this often while playing.
 const AUTOSAVE_FRAMES: u32 = 600;
 
@@ -542,8 +550,9 @@ struct App {
     /// not see them until they are let go, so the press that answered
     /// Omniboy does not also press a button in the game.
     muted: u16,
-    /// A button Omniboy is tapping for the player, and for how many frames.
-    auto_tap: Option<(u16, u32)>,
+    /// Buttons Omniboy is pressing for the player: each entry is held for
+    /// its number of emulated frames, one entry after another.
+    auto_tap: VecDeque<(u16, u32)>,
     #[cfg(feature = "gamepad")]
     gamepads: Option<gamepad::Gamepads>,
     /// True when this account signs in to Omniboy instead of a desktop.
@@ -649,10 +658,14 @@ impl App {
                 let injected = self.session.as_mut().and_then(|s| s.typist_step());
                 let held = self.keys | self.pad_keys | self.mouse.buttons();
                 self.muted &= held;
-                let tapped = match self.auto_tap {
-                    Some((button, frames)) => {
-                        self.auto_tap = (frames > 1).then_some((button, frames - 1));
-                        button
+                let tapped = match self.auto_tap.front_mut() {
+                    Some((buttons, frames)) => {
+                        let buttons = *buttons;
+                        *frames -= 1;
+                        if *frames == 0 {
+                            self.auto_tap.pop_front();
+                        }
+                        buttons
                     }
                     None => 0,
                 };
@@ -1006,7 +1019,8 @@ impl App {
                         .and_then(|s| s.profile.as_ref())
                         .and_then(|p| p.pc_on.storage_tap.as_deref())
                         .and_then(pad::by_name)
-                        .map(|b| (1 << b, TAP_FRAMES));
+                        .map(|b| close_message(1 << b))
+                        .unwrap_or_default();
                     self.screen = Screen::Playing;
                 }
             }
@@ -1416,7 +1430,7 @@ fn main() -> Result<()> {
         pad_keys: 0,
         pad_before: 0,
         muted: 0,
-        auto_tap: None,
+        auto_tap: VecDeque::new(),
         #[cfg(feature = "gamepad")]
         gamepads: gamepad::Gamepads::open(),
         as_desktop,
