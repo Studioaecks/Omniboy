@@ -47,6 +47,10 @@ pub struct Trigger {
     /// For a game whose PC flickers while it switches on.
     #[serde(default)]
     pub settle: u32,
+    /// Button tapped once when the player picks the game's own storage, for
+    /// a game that shows a message before its PC menu.
+    #[serde(default)]
+    pub storage_tap: Option<String>,
 }
 
 /// One check against a byte of the game's memory, addressed as the game
@@ -196,6 +200,13 @@ impl Profile {
             p.id
         );
         check_conditions(&p.id, &p.pc_on.all)?;
+        if let Some(b) = &p.pc_on.storage_tap {
+            anyhow::ensure!(
+                pad::by_name(b).is_some(),
+                "profile {}: unknown `storage_tap` button",
+                p.id
+            );
+        }
         for group in &p.pc_on.any_of {
             anyhow::ensure!(!group.is_empty(), "profile {} has an empty group", p.id);
             check_conditions(&p.id, group)?;
@@ -415,5 +426,26 @@ mod tests {
         mem.insert(0x020324B6, 0x7E);
         mem.insert(0x020324B7, 0x3E);
         assert!(holds(&mem), "height bits of the square do not matter");
+    }
+
+    #[test]
+    fn leftovers_of_a_naming_screen_do_not_count_as_one() {
+        for id in ["red", "blue", "yellow"] {
+            let p = Profile::built_in()
+                .into_iter()
+                .find(|p| p.id == id)
+                .unwrap();
+            let typing = p.typing.unwrap();
+            let flags = if id == "yellow" { 0xD72F } else { 0xD730 };
+            // What a real game was seen to hold while "turned on the PC!"
+            // prints: menu values left by the naming screen, and the
+            // no-delay flag that any printing text sets.
+            let mut mem: HashMap<u32, u8> =
+                HashMap::from([(0xCC28, 7), (0xCC29, 0xFF), (0xCC24, 3), (flags, 0x40)]);
+            assert!(!typing.is_active(&|a| mem.get(&a).copied()), "{id}");
+            // With the letter grid on screen it is the naming screen.
+            mem.extend([(0xC480, 0x9A), (0xC482, 0x9B), (0xC4B6, 0xF0)]);
+            assert!(typing.is_active(&|a| mem.get(&a).copied()), "{id}");
+        }
     }
 }

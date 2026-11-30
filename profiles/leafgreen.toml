@@ -20,6 +20,10 @@ header_title = "POKEMON LEAFBPGE"
 # The screen flickers for half a second while it switches on, so the
 # conditions must hold for this many frames before they count.
 settle = 20
+# The PC counts as on while the "booted up the PC" message still shows.
+# When the player picks the game's own storage, this button is tapped once
+# to close that message.
+storage_tap = "a"
 all = [
   { addr = 0x02036E0E, eq = 2 },                 # gMapHeader.mapLayoutId: the player's room
   { addr = 0x02031FBC, eq = 0x8A },              # the map square of the PC, low byte

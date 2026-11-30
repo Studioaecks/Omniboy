@@ -48,6 +48,7 @@ pub mod pad {
 const ENV_GET_CAN_DUPE: c_uint = 3;
 const ENV_GET_SYSTEM_DIRECTORY: c_uint = 9;
 const ENV_SET_PIXEL_FORMAT: c_uint = 10;
+const ENV_GET_VARIABLE: c_uint = 15;
 const ENV_GET_SAVE_DIRECTORY: c_uint = 31;
 const ENV_SET_MEMORY_MAPS: c_uint = 36;
 /// Memory map flag: the core never changes this block, and nobody may.
@@ -154,6 +155,21 @@ struct Shared {
     save_dir: CString,
 }
 
+/// One core option: the core fills in `key` and asks for `value`.
+#[repr(C)]
+struct Variable {
+    key: *const c_char,
+    value: *const c_char,
+}
+
+/// The few core options Omniboy sets. Every Game Boy game runs as on a
+/// Game Boy Color. Left to itself the core starts some games as on a Super
+/// Game Boy, at another speed and inside a picture frame.
+const CORE_OPTIONS: [(&CStr, &CStr); 2] = [
+    (c"mgba_gb_model", c"Game Boy Color"),
+    (c"mgba_sgb_borders", c"OFF"),
+];
+
 static SHARED: Mutex<Option<Shared>> = Mutex::new(None);
 
 fn with_shared<R>(f: impl FnOnce(&mut Shared) -> R) -> Option<R> {
@@ -184,6 +200,21 @@ unsafe extern "C" fn on_environment(cmd: c_uint, data: *mut c_void) -> bool {
             *(data as *mut *const c_char) = s.save_dir.as_ptr();
         })
         .is_some(),
+        ENV_GET_VARIABLE => {
+            let var = unsafe { &mut *(data as *mut Variable) };
+            if var.key.is_null() {
+                return false;
+            }
+            let key = unsafe { CStr::from_ptr(var.key) };
+            match CORE_OPTIONS.iter().find(|(k, _)| *k == key) {
+                Some((_, value)) => {
+                    var.value = value.as_ptr();
+                    true
+                }
+                // Any other option keeps the core's default.
+                None => false,
+            }
+        }
         ENV_SET_MEMORY_MAPS => {
             let map = unsafe { &*(data as *const MemoryMap) };
             if map.descriptors.is_null() {

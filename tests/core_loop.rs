@@ -25,6 +25,10 @@ fn tiny_game() -> Vec<u8> {
     // core tells a Game Boy program from other files.
     rom[0x104..0x108].copy_from_slice(&[0xCE, 0xED, 0x66, 0x66]);
     rom[0x134..0x13B].copy_from_slice(b"OMNIBOY");
+    // Flagged as made for the Super Game Boy, like the first games Omniboy
+    // supports. It must still run as a plain handheld game.
+    rom[0x146] = 0x03;
+    rom[0x14B] = 0x33;
     let program: &[u8] = &[
         0xF3, //             di
         0x06, 0x1E, //       ld b, 30
@@ -66,7 +70,11 @@ fn bedroom_pc_trigger_fires_once_in_a_real_core() {
     let dir = std::env::temp_dir();
     let mut core =
         Core::start(&core_path, tiny_game(), &dir.join("omniboy-test.gb"), &dir).unwrap();
-    assert!(core.fps > 50.0 && core.fps < 70.0, "fps {}", core.fps);
+    assert!(
+        core.fps > 59.0 && core.fps < 60.5,
+        "handheld speed, not Super Game Boy speed: {} fps",
+        core.fps
+    );
 
     let mut watcher = Watcher::default();
     let mut fired_at = Vec::new();

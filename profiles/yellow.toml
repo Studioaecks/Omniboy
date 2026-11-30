@@ -38,6 +38,11 @@ active = [
   { addr = 0xCC29, eq = 0xFF },  # wMenuWatchedKeys: the grid watches every button
   { addr = 0xCC24, eq = 3 },     # wTopMenuItemY: the grid starts on screen row 3
   { addr = 0xD72F, bit = 6 },    # wStatusFlags5: set while the naming screen is open
+  # Those four can all be left over while other text prints, so the
+  # letter grid itself must be on screen too (wTileMap).
+  { addr = 0xC480, eq = 0x9A },  # row 11, column 4: "("
+  { addr = 0xC482, eq = 0x9B },  # row 11, column 6: ")"
+  { addr = 0xC4B6, eq = 0xF0 },  # row 13, column 18: the "ED" key
 ]
 buffer = 0xCF4A      # wStringBuffer
 length = 0xCEE9      # wNamingScreenNameLength

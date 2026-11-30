@@ -19,6 +19,10 @@ header_title = "POKEMON EMERBPEE"
 # The screen flickers for half a second while it switches on, so the
 # conditions must hold for this many frames before they count.
 settle = 20
+# The PC counts as on while the "booted up the PC" message still shows.
+# When the player picks the game's own storage, this button is tapped once
+# to close that message.
+storage_tap = "a"
 any_of = [
   [ # A boy's room, in Brendan's house
     { addr = 0x0203732A, eq = 55 },                # gMapHeader.mapLayoutId, low byte

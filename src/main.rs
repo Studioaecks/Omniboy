@@ -77,6 +77,8 @@ labelled. Start and Select together open the Omniboy menu.
 
 /// Frames of fade before the screen is handed over, and after it returns.
 const FADE_FRAMES: u32 = 30;
+/// Frames Omniboy holds a button when it taps one for the player.
+const TAP_FRAMES: u32 = 6;
 /// The battery save is written to disk this often while playing.
 const AUTOSAVE_FRAMES: u32 = 600;
 
@@ -540,6 +542,8 @@ struct App {
     /// not see them until they are let go, so the press that answered
     /// Omniboy does not also press a button in the game.
     muted: u16,
+    /// A button Omniboy is tapping for the player, and for how many frames.
+    auto_tap: Option<(u16, u32)>,
     #[cfg(feature = "gamepad")]
     gamepads: Option<gamepad::Gamepads>,
     /// True when this account signs in to Omniboy instead of a desktop.
@@ -645,7 +649,14 @@ impl App {
                 let injected = self.session.as_mut().and_then(|s| s.typist_step());
                 let held = self.keys | self.pad_keys | self.mouse.buttons();
                 self.muted &= held;
-                self.run_core(injected.unwrap_or(held & !self.muted));
+                let tapped = match self.auto_tap {
+                    Some((button, frames)) => {
+                        self.auto_tap = (frames > 1).then_some((button, frames - 1));
+                        button
+                    }
+                    None => 0,
+                };
+                self.run_core(injected.unwrap_or(held & !self.muted) | tapped);
                 self.mouse.tick();
                 let Some(s) = self.session.as_mut() else {
                     return;
@@ -989,6 +1000,13 @@ impl App {
                     // Item storage: the game's own PC menu is already open
                     // underneath, so playing simply goes on.
                     self.muted = self.keys | self.pad_keys;
+                    self.auto_tap = self
+                        .session
+                        .as_ref()
+                        .and_then(|s| s.profile.as_ref())
+                        .and_then(|p| p.pc_on.storage_tap.as_deref())
+                        .and_then(pad::by_name)
+                        .map(|b| (1 << b, TAP_FRAMES));
                     self.screen = Screen::Playing;
                 }
             }
@@ -1398,6 +1416,7 @@ fn main() -> Result<()> {
         pad_keys: 0,
         pad_before: 0,
         muted: 0,
+        auto_tap: None,
         #[cfg(feature = "gamepad")]
         gamepads: gamepad::Gamepads::open(),
         as_desktop,
