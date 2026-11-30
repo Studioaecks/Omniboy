@@ -26,6 +26,9 @@ gamepad = ["dep:gilrs"]
 [target."cfg(windows)".dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_System_Shutdown", "Win32_System_StationsAndDesktops", "Win32_Foundation"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = "0.13.2"
+
 [profile.release]
 opt-level = 3
 lto = "thin"

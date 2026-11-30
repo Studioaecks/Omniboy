@@ -58,6 +58,10 @@ jobs:
           mkdir -p package/cores
           cp README.md LICENSE-MIT LICENSE-APACHE package/
           cp target/release/omniboy${{ runner.os == 'Windows' && '.exe' || '' }} package/
+          if [ "$RUNNER_OS" = Linux ]; then
+            mkdir -p package/linux
+            cp packaging/linux/*.sh package/linux/
+          fi
 
       # Release packages carry the mGBA core (MPL-2.0) from the libretro
       # project's build server. If the download fails the package is still

@@ -64,6 +64,10 @@ Usage: omniboy [GAME FILE] [OPTIONS]
                          desktop  step aside to this desktop (default)
                          login    go to the computer's login screen
   --windowed           Start in a window instead of fullscreen.
+  --session            Run as a whole login session (Linux): fill the
+                       screen without a window manager, and sign out
+                       when Omniboy closes. Set up by the scripts in the
+                       linux folder of the package.
   --restore-desktop    Make this account sign in to its normal desktop
                        again, then exit. Undoes Start in the game.
   -h, --help           Show this text.
@@ -134,6 +138,8 @@ struct Options {
     core: Option<PathBuf>,
     handoff: Option<Mode>,
     windowed: bool,
+    /// Omniboy is the whole login session, with nothing else running.
+    session: bool,
 }
 
 fn parse_args() -> Result<Option<Options>> {
@@ -142,12 +148,14 @@ fn parse_args() -> Result<Option<Options>> {
         core: None,
         handoff: None,
         windowed: false,
+        session: false,
     };
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("-h") | Some("--help") => return Ok(None),
             Some("--windowed") => o.windowed = true,
+            Some("--session") => o.session = true,
             Some("--restore-desktop") => {
                 if !account::SUPPORTED {
                     bail!("this system has no \"Start in the game\" setting to undo");
@@ -236,6 +244,29 @@ impl Places {
             .find(|p| p.exists())
             .with_context(|| format!("{file} was not found in the cores folder beside Omniboy"))
     }
+}
+
+/// Gives the keyboard to the window on an X server that has no window
+/// manager to do it. Failures are harmless: the next frame tries again.
+#[cfg(target_os = "linux")]
+fn take_keyboard(window: &Window) {
+    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use x11rb::connection::Connection;
+    use x11rb::protocol::xproto::{ConnectionExt, InputFocus};
+    let id = match window.window_handle().map(|h| h.as_raw()) {
+        Ok(RawWindowHandle::Xlib(h)) => h.window as u32,
+        Ok(RawWindowHandle::Xcb(h)) => h.window.get(),
+        _ => return,
+    };
+    if let Ok((conn, _)) = x11rb::connect(None) {
+        let _ = conn.set_input_focus(InputFocus::POINTER_ROOT, id, x11rb::CURRENT_TIME);
+        let _ = conn.flush();
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn take_keyboard(window: &Window) {
+    window.focus_window();
 }
 
 /// A game that is loaded and running.
@@ -550,6 +581,8 @@ struct App {
     /// not see them until they are let go, so the press that answered
     /// Omniboy does not also press a button in the game.
     muted: u16,
+    /// Whether the window has the keyboard.
+    focused: bool,
     /// Buttons Omniboy is pressing for the player: each entry is held for
     /// its number of emulated frames, one entry after another.
     auto_tap: VecDeque<(u16, u32)>,
@@ -651,6 +684,15 @@ impl App {
 
     /// Advances Omniboy by one frame.
     fn tick(&mut self, el: &ActiveEventLoop) {
+        if self.options.session
+            && !self.focused
+            && !matches!(self.screen, Screen::Away { .. })
+            && let Some(g) = &self.gfx
+        {
+            // With no window manager nothing hands the keyboard to the
+            // window, so it takes it.
+            take_keyboard(&g.window);
+        }
         self.poll_gamepads(el);
         match self.screen {
             Screen::NeedGame | Screen::Menu { .. } | Screen::Choosing { .. } => {}
@@ -843,6 +885,12 @@ impl App {
                     };
                     return;
                 }
+                Err(e) if self.as_desktop => {
+                    // There is no desktop behind Omniboy to step aside to.
+                    report!("login handoff failed ({e}), staying in the game");
+                    self.come_back();
+                    return;
+                }
                 Err(e) => {
                     report!("login handoff failed ({e}), stepping aside to the desktop instead")
                 }
@@ -967,7 +1015,9 @@ impl App {
             }
             // With Omniboy as the account's desktop there is nothing behind
             // it, so a missing game must not strand the player here.
-            Screen::NeedGame if self.as_desktop && code == KeyCode::Delete => {
+            Screen::NeedGame
+                if self.as_desktop && account::SUPPORTED && code == KeyCode::Delete =>
+            {
                 self.note = match account::restore() {
                     Ok(()) => {
                         self.as_desktop = false;
@@ -1102,8 +1152,10 @@ impl App {
         let mid = c.height as i32 / 2;
         match self.screen {
             Screen::NeedGame => {
-                let leave = if self.as_desktop {
+                let leave = if self.as_desktop && account::SUPPORTED {
                     "Esc to sign out   Delete for the normal desktop"
+                } else if self.as_desktop {
+                    "Esc to sign out"
                 } else {
                     "Esc to quit"
                 };
@@ -1169,7 +1221,11 @@ impl App {
                         below + 2 * line,
                         scale,
                         ui::SHADE,
-                        "Drop a game file here to add it",
+                        if self.as_desktop {
+                            "More games go in the games folder"
+                        } else {
+                            "Drop a game file here to add it"
+                        },
                     );
                     c.text_centred(below + 3 * line, scale, ui::SHADE, leave);
                 }
@@ -1278,7 +1334,11 @@ impl ApplicationHandler for App {
         let attributes = Window::default_attributes()
             .with_title("Omniboy")
             .with_inner_size(LogicalSize::new(640.0, 576.0))
-            .with_fullscreen((!self.options.windowed).then_some(Fullscreen::Borderless(None)));
+            .with_decorations(!self.options.session)
+            .with_fullscreen(
+                (!self.options.windowed && !self.options.session)
+                    .then_some(Fullscreen::Borderless(None)),
+            );
         let made = el
             .create_window(attributes)
             .map_err(anyhow::Error::from)
@@ -1291,7 +1351,22 @@ impl ApplicationHandler for App {
                 Ok(Gfx { window, surface })
             });
         match made {
-            Ok(g) => self.gfx = Some(g),
+            Ok(g) => {
+                if self.options.session {
+                    // No window manager is running to make the window
+                    // fullscreen, so it is placed over the screen by hand.
+                    let screen = g
+                        .window
+                        .current_monitor()
+                        .or_else(|| g.window.primary_monitor())
+                        .or_else(|| g.window.available_monitors().next());
+                    if let Some(screen) = screen {
+                        g.window.set_outer_position(screen.position());
+                        let _ = g.window.request_inner_size(screen.size());
+                    }
+                }
+                self.gfx = Some(g);
+            }
             Err(e) => {
                 report!("could not open a window: {e:#}");
                 el.exit();
@@ -1315,6 +1390,7 @@ impl ApplicationHandler for App {
             WindowEvent::CloseRequested => self.quit(el),
             WindowEvent::DroppedFile(path) => self.load_game(&path),
             WindowEvent::Focused(true) => {
+                self.focused = true;
                 // Desktop mode: the player picked Omniboy again. The short
                 // wait skips focus changes caused by stepping aside itself.
                 if let Screen::Away { since, .. } = self.screen
@@ -1325,6 +1401,7 @@ impl ApplicationHandler for App {
                 }
             }
             WindowEvent::Focused(false) => {
+                self.focused = false;
                 self.keys = 0;
                 self.mouse = Mouse::default();
             }
@@ -1404,7 +1481,7 @@ fn main() -> Result<()> {
     let places = Places::find()?;
     let config = places.load_config();
     let _ = LOG.set(places.data.join("omniboy.log"));
-    let as_desktop = account::is_desktop();
+    let as_desktop = account::is_desktop() || options.session;
     // With no desktop behind it, the only place to hand the screen to is
     // the login screen.
     let mode = if as_desktop {
@@ -1431,6 +1508,7 @@ fn main() -> Result<()> {
         pad_before: 0,
         muted: 0,
         auto_tap: VecDeque::new(),
+        focused: false,
         #[cfg(feature = "gamepad")]
         gamepads: gamepad::Gamepads::open(),
         as_desktop,

@@ -46,7 +46,8 @@ Two rules hold for every version:
 - Profiles for other languages of every supported game.
 - A guided setup that creates a dedicated Omniboy account whose "desktop" is
   the game, with a recovery key combination and a one-step uninstall.
-- Linux: Omniboy as its own login session.
+- [x] Linux: Omniboy as its own login session, with an installer and
+      uninstaller of one file (not yet tried behind a real login screen).
 - Reading a cartridge directly through a USB cartridge reader.
 - The first public release, for Windows, Linux and macOS. Nothing is
   published before v1.0.
