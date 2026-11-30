@@ -7,7 +7,7 @@ your character switches on the PC in their bedroom, the game steps aside and
 the real computer appears. When you are done, you leave the computer and
 land back in the game on the same frame.
 
-The first supported game is the Yellow Version of the first-generation
+Supported so far: the Yellow, Red and Blue Versions of the first-generation
 monster-collecting games for Game Boy. More games follow by adding small
 profile files, see [profiles](profiles).
 
@@ -57,6 +57,7 @@ copies it in on first start and never changes your original.
 | F11 | Fullscreen on or off |
 | Left click / right click | A / B |
 | Hold left button and drag | Move in the direction you drag |
+| Controller | Bottom face button is A, right one is B, D-pad or left stick moves, Start and Select as labelled. Start and Select together open the Omniboy menu. |
 
 **Typing names.** When the game asks for a name, type it on the keyboard and
 press Enter. Backspace deletes. The game's own letter grid still works with
@@ -73,6 +74,36 @@ buttons when the naming screen closes.
 Choose with `--handoff login`, or `handoff = "login"` in
 `omniboy-data/config.toml`. Run `omniboy --help` for all options.
 
+### Making the game the way into the computer (Windows)
+
+Windows lets each account choose the program it signs in to. Normally that
+is the desktop. Omniboy can take that place for one account, so the
+computer starts in the game, and the bedroom PC leads to the login screen
+where you sign in to your real account.
+
+Do this in a **spare account made for Omniboy**, never in your main one:
+
+1. In Windows Settings, add a second local account, for example "Omniboy".
+2. Sign in to it, put Omniboy somewhere that account can read and that is
+   always there (not a removable drive), and start a game once.
+3. Press Esc and choose **Start in the game**.
+4. Sign out and sign in again. The account now opens straight into the game.
+
+In that account the menu offers **Save and sign out** in place of quitting,
+and **Start in the desktop** to undo the change. Only that one account's
+setting is touched, and no administrator rights are used.
+
+If the account ever shows an empty screen (for example because the Omniboy
+folder was moved), press Ctrl+Alt+Del, open Task Manager, choose
+"Run new task", and run:
+
+```
+reg delete "HKCU\Software\Microsoft\Windows NT\CurrentVersion\Winlogon" /v Shell /f
+```
+
+Then sign out and in. Messages from Omniboy are written to
+`omniboy-data/omniboy.log`.
+
 ## Building
 
 ```
@@ -80,9 +111,9 @@ cargo build --release
 cargo test
 ```
 
-Linux needs the ALSA development package for sound
-(`libasound2-dev` on Debian and Ubuntu). To build without sound:
-`cargo build --release --no-default-features`.
+Linux needs the ALSA and udev development packages for sound and
+controllers (`libasound2-dev libudev-dev` on Debian and Ubuntu). To build
+without either: `cargo build --release --no-default-features`.
 
 One test runs a real emulator core. It builds its own tiny test game from a
 few bytes of original code, so no commercial game is needed. Point it at a
