@@ -35,7 +35,10 @@ Two rules hold for every version:
 - [x] Type names on the real keyboard in Gold, Silver and Crystal (not yet
       run with a real game).
 - [x] Release workflow: a version tag publishes packages for three systems.
-- Profiles for the other Game Boy, Color and Advance generations.
+- [x] Ruby, Sapphire, Emerald, FireRed and LeafGreen profiles (not yet run
+      with a real game).
+- Typing names in the Advance games.
+- Profiles for other languages of every supported game.
 - A guided setup that creates a dedicated Omniboy account whose "desktop" is
   the game, with a recovery key combination and a one-step uninstall.
 - Linux: Omniboy as its own login session.

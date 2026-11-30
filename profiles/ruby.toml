@@ -1,0 +1,40 @@
+# Omniboy game profile. See yellow.toml for what each part means.
+# Addresses come from the public symbol files of the pret/pokeruby
+# disassembly project. They are the same for every English revision.
+
+id = "ruby"
+label = "Ruby Version"
+platform = "gba"
+sha1 = [
+  "f28b6ffc97847e94a6c21a63cacf633ee5c8df1e",
+  "610b96a9c9a7d03d2bafb655e7560ccff1a6d894",
+  "5b64eacf892920518db4ec664e62a086dd5f5bc8",
+]
+# Title and game code from the cartridge header. The code ends in "E" for
+# the English game. Other languages keep their memory elsewhere.
+header_title = "POKEMON RUBYAXVE"
+
+[pc_on]
+# The game shows a switched-on PC by changing one square of its map. The
+# first condition of each group names the room. The other two say that the
+# square where the PC stands shows the "PC on" picture.
+# The screen flickers for half a second while it switches on, so the
+# conditions must hold for this many frames before they count.
+settle = 20
+any_of = [
+  [ # A boy's room, in Brendan's house
+    { addr = 0x0202E83A, eq = 55 },                # gMapHeader.mapLayoutId, low byte
+    { addr = 0x020299B6, eq = 0x7F },              # the map square of the PC, low byte
+    { addr = 0x020299B7, mask = 0x0F, eq = 0x0E }, # high byte: picture 0x27F, solid
+  ],
+  [ # A girl's room, in May's house
+    { addr = 0x0202E83A, eq = 57 },
+    { addr = 0x020299C6, eq = 0x7E },
+    { addr = 0x020299C7, mask = 0x0F, eq = 0x0E }, # picture 0x27E, solid
+  ],
+]
+
+[on_return]
+# B closes the "booted up the PC" message and then the PC menu.
+hold = "b"
+max_frames = 900

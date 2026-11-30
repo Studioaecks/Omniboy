@@ -10,6 +10,10 @@
 use omniboy::profile::{Profile, Watcher};
 use omniboy::retro::Core;
 use std::path::PathBuf;
+use std::sync::Mutex;
+
+/// Omniboy hosts one core at a time, so these tests take turns.
+static ONE_CORE: Mutex<()> = Mutex::new(());
 
 /// A 32 KB Game Boy program: wait about 30 frames, then store 0x26 at
 /// 0xD35D and set bit 5 at 0xCD60, then idle forever.
@@ -50,6 +54,7 @@ fn tiny_game() -> Vec<u8> {
 
 #[test]
 fn bedroom_pc_trigger_fires_once_in_a_real_core() {
+    let _turn = ONE_CORE.lock().unwrap_or_else(|e| e.into_inner());
     let Some(core_path) = std::env::var_os("OMNIBOY_TEST_CORE").map(PathBuf::from) else {
         eprintln!("OMNIBOY_TEST_CORE is not set, skipping");
         return;
@@ -93,4 +98,84 @@ fn bedroom_pc_trigger_fires_once_in_a_real_core() {
     let entry = core.read(0x0101);
     assert!(!core.write(0x0101, 0x55), "the game cartridge is read-only");
     assert_eq!(core.read(0x0101), entry);
+}
+
+/// A Game Boy Advance program: wait about half a second, then store the two
+/// values the FireRed profile looks for, and idle. A dozen original
+/// instructions and a header, nothing else.
+fn tiny_advance_game() -> Vec<u8> {
+    let mut rom = vec![0u8; 0x400];
+    let words: [(usize, u32); 14] = [
+        (0x00, 0xEA00_002E), // b 0xC0
+        (0xC0, 0xE3A0_2602), // mov r2, #0x200000
+        (0xC4, 0xE252_2001), // subs r2, r2, #1
+        (0xC8, 0x1AFF_FFFD), // bne 0xC4
+        (0xCC, 0xE59F_001C), // ldr r0, [0xF0]
+        (0xD0, 0xE3A0_1002), // mov r1, #2
+        (0xD4, 0xE5C0_1000), // strb r1, [r0]
+        (0xD8, 0xE59F_0014), // ldr r0, [0xF4]
+        (0xDC, 0xE3A0_108A), // mov r1, #0x8A
+        (0xE0, 0xE5C0_1000), // strb r1, [r0]
+        (0xE4, 0xE3A0_100E), // mov r1, #0x0E
+        (0xE8, 0xE5C0_1001), // strb r1, [r0, #1]
+        (0xEC, 0xEAFF_FFFE), // b 0xEC
+        (0xF0, 0x0203_6E0E), // where the room number lives
+    ];
+    for (at, word) in words {
+        rom[at..at + 4].copy_from_slice(&word.to_le_bytes());
+    }
+    rom[0xF4..0xF8].copy_from_slice(&0x0203_1FBCu32.to_le_bytes()); // the PC's map square
+    rom[0xA0..0xAC].copy_from_slice(b"OMNIBOY TEST");
+    rom[0xAC..0xB0].copy_from_slice(b"ZZZE");
+    rom[0xB2] = 0x96;
+    let sum = rom[0xA0..0xBD]
+        .iter()
+        .fold(0u8, |x, &b| x.wrapping_sub(b))
+        .wrapping_sub(0x19);
+    rom[0xBD] = sum;
+    rom
+}
+
+#[test]
+fn advance_memory_is_read_at_its_own_addresses() {
+    let _turn = ONE_CORE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(core_path) = std::env::var_os("OMNIBOY_TEST_CORE").map(PathBuf::from) else {
+        eprintln!("OMNIBOY_TEST_CORE is not set, skipping");
+        return;
+    };
+    let profile = Profile::built_in()
+        .into_iter()
+        .find(|p| p.id == "firered")
+        .unwrap();
+    let dir = std::env::temp_dir();
+    let mut core = Core::start(
+        &core_path,
+        tiny_advance_game(),
+        &dir.join("omniboy-test.gba"),
+        &dir,
+    )
+    .unwrap();
+    let mut watcher = Watcher::new(profile.pc_on.settle);
+    let mut first_true = None;
+    let mut fired_at = Vec::new();
+    for frame in 0..240 {
+        core.run_frame();
+        let holds = profile.pc_on.holds(&|a| core.read(a));
+        if holds && first_true.is_none() {
+            first_true = Some(frame);
+        }
+        if watcher.update(holds) {
+            fired_at.push(frame);
+        }
+    }
+    let first_true = first_true.expect("the trigger never held");
+    assert!(first_true >= 5, "held too early, at frame {first_true}");
+    assert_eq!(fired_at, [first_true + 20], "fires once it has settled");
+    core.with_frame(|pixels, w, h| {
+        assert_eq!((w, h), (240, 160));
+        assert_eq!(pixels.len(), w * h);
+    });
+    // Switching the PC off again, the way the game does it.
+    assert!(core.write(0x0203_1FBC, 0x8F));
+    assert!(!profile.pc_on.holds(&|a| core.read(a)));
 }

@@ -11,6 +11,11 @@ const BUILT_IN: &[&str] = &[
     include_str!("../profiles/gold.toml"),
     include_str!("../profiles/silver.toml"),
     include_str!("../profiles/crystal.toml"),
+    include_str!("../profiles/ruby.toml"),
+    include_str!("../profiles/sapphire.toml"),
+    include_str!("../profiles/emerald.toml"),
+    include_str!("../profiles/firered.toml"),
+    include_str!("../profiles/leafgreen.toml"),
 ];
 
 #[derive(Debug, Clone, Deserialize)]
@@ -31,14 +36,28 @@ pub struct Profile {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Trigger {
+    /// Conditions that must all hold.
+    #[serde(default)]
     pub all: Vec<Condition>,
+    /// Groups of conditions. When given, at least one whole group must
+    /// hold as well. For a game with more than one possible bedroom.
+    #[serde(default)]
+    pub any_of: Vec<Vec<Condition>>,
+    /// Frames the conditions must hold without a break before they count.
+    /// For a game whose PC flickers while it switches on.
+    #[serde(default)]
+    pub settle: u32,
 }
 
 /// One check against a byte of the game's memory, addressed as the game
-/// itself sees it (for Game Boy: the 16-bit bus address).
+/// itself sees it (Game Boy: the 16-bit bus address, Game Boy Advance: the
+/// 32-bit one).
 #[derive(Debug, Clone, Deserialize)]
 pub struct Condition {
     pub addr: u32,
+    /// Bits of the byte that `eq` looks at. All of them when left out.
+    #[serde(default)]
+    pub mask: Option<u8>,
     #[serde(default)]
     pub eq: Option<u8>,
     #[serde(default)]
@@ -130,6 +149,12 @@ fn check_conditions(id: &str, conditions: &[Condition]) -> anyhow::Result<()> {
             id,
             c.addr
         );
+        anyhow::ensure!(
+            c.mask.is_none() || c.eq.is_some(),
+            "profile {}: `mask` at {:#06x} only goes with `eq`",
+            id,
+            c.addr
+        );
         if let Some(b) = c.bit {
             anyhow::ensure!(b < 8, "profile {}: bit {} is out of range", id, b);
         }
@@ -143,7 +168,7 @@ pub fn all_hold(conditions: &[Condition], read: &dyn Fn(u32) -> Option<u8>) -> b
     conditions.iter().all(|c| match read(c.addr) {
         None => false,
         Some(v) => match (c.eq, c.bit, c.lt) {
-            (Some(e), _, _) => v == e,
+            (Some(e), _, _) => v & c.mask.unwrap_or(0xFF) == e,
             (_, Some(b), _) => v & (1 << b) != 0,
             (_, _, Some(l)) => v < l,
             _ => false,
@@ -166,11 +191,15 @@ impl Profile {
     pub fn parse(text: &str) -> anyhow::Result<Profile> {
         let p: Profile = toml::from_str(text)?;
         anyhow::ensure!(
-            !p.pc_on.all.is_empty(),
+            !p.pc_on.all.is_empty() || !p.pc_on.any_of.is_empty(),
             "profile {} has an empty trigger",
             p.id
         );
         check_conditions(&p.id, &p.pc_on.all)?;
+        for group in &p.pc_on.any_of {
+            anyhow::ensure!(!group.is_empty(), "profile {} has an empty group", p.id);
+            check_conditions(&p.id, group)?;
+        }
         if let Some(t) = &p.typing {
             anyhow::ensure!(
                 !t.active.is_empty(),
@@ -206,20 +235,33 @@ impl Profile {
 impl Trigger {
     pub fn holds(&self, read: &dyn Fn(u32) -> Option<u8>) -> bool {
         all_hold(&self.all, read)
+            && (self.any_of.is_empty() || self.any_of.iter().any(|group| all_hold(group, read)))
     }
 }
 
 /// Turns the level "trigger holds" into the event "trigger just became true".
 #[derive(Debug, Default)]
 pub struct Watcher {
+    /// Frames the trigger must hold before it counts as on.
+    settle: u32,
+    held: u32,
     was: bool,
 }
 
 impl Watcher {
+    pub fn new(settle: u32) -> Watcher {
+        Watcher {
+            settle,
+            ..Watcher::default()
+        }
+    }
+
     /// Call once per emulated frame. Returns true on the rising edge only.
     pub fn update(&mut self, now: bool) -> bool {
-        let fired = now && !self.was;
-        self.was = now;
+        self.held = if now { self.held.saturating_add(1) } else { 0 };
+        let on = self.held > self.settle;
+        let fired = on && !self.was;
+        self.was = on;
         fired
     }
 }
@@ -233,7 +275,22 @@ mod tests {
     fn built_in_profiles_parse() {
         let all = Profile::built_in();
         let ids: Vec<&str> = all.iter().map(|p| p.id.as_str()).collect();
-        assert_eq!(ids, ["yellow", "red", "blue", "gold", "silver", "crystal"]);
+        assert_eq!(
+            ids,
+            [
+                "yellow",
+                "red",
+                "blue",
+                "gold",
+                "silver",
+                "crystal",
+                "ruby",
+                "sapphire",
+                "emerald",
+                "firered",
+                "leafgreen"
+            ]
+        );
         // No two profiles may claim the same game.
         let mut hashes: Vec<&String> = all.iter().flat_map(|p| &p.sha1).collect();
         let mut titles: Vec<&String> = all.iter().filter_map(|p| p.header_title.as_ref()).collect();
@@ -311,5 +368,52 @@ mod tests {
             all = [ { addr = 1 } ]
         "#;
         assert!(Profile::parse(bad).is_err());
+    }
+
+    #[test]
+    fn a_flickering_pc_counts_only_once_it_stays_on() {
+        let mut watcher = Watcher::new(20);
+        let mut fired = Vec::new();
+        // On for six frames, off for six, three times over, then on for good.
+        let flicker = (0..36)
+            .map(|f| (f / 6) % 2 == 0)
+            .chain((36..120).map(|_| true));
+        for (frame, on) in flicker.enumerate() {
+            if watcher.update(on) {
+                fired.push(frame);
+            }
+        }
+        assert_eq!(fired, [56], "once, twenty frames after it stayed on");
+    }
+
+    #[test]
+    fn either_bedroom_of_the_third_generation_can_hold_the_pc() {
+        let p = Profile::built_in()
+            .into_iter()
+            .find(|p| p.id == "emerald")
+            .unwrap();
+        let holds = |m: &HashMap<u32, u8>| p.pc_on.holds(&|a| m.get(&a).copied());
+        // Brendan's room with the PC off: picture 0x25A, solid.
+        let mut mem = HashMap::from([
+            (0x0203732A, 55),
+            (0x020324A6, 0x5A),
+            (0x020324A7, 0x06),
+            (0x020324B6, 0x15),
+            (0x020324B7, 0x06),
+        ]);
+        assert!(!holds(&mem));
+        // Switched on: picture 0x27F, solid.
+        mem.insert(0x020324A6, 0x7F);
+        mem.insert(0x020324A7, 0x0E);
+        assert!(holds(&mem));
+        // The same square in another room means nothing.
+        mem.insert(0x0203732A, 56);
+        assert!(!holds(&mem));
+        // May's room has its PC on the other side.
+        mem.insert(0x0203732A, 57);
+        assert!(!holds(&mem));
+        mem.insert(0x020324B6, 0x7E);
+        mem.insert(0x020324B7, 0x3E);
+        assert!(holds(&mem), "height bits of the square do not matter");
     }
 }

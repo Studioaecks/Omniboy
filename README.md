@@ -7,10 +7,17 @@ your character switches on the PC in their bedroom, the game steps aside and
 the real computer appears. When you are done, you leave the computer and
 land back in the game on the same frame.
 
-Supported so far: the Red, Blue and Yellow Versions and the Gold, Silver and
-Crystal Versions of the monster-collecting games for Game Boy and Game Boy
-Color. More games follow by adding small
-profile files, see [profiles](profiles).
+Supported so far, in English:
+
+| Games | Bedroom PC | Typing names | Tried with a real game |
+| --- | --- | --- | --- |
+| Yellow | yes | yes | PC yes, typing not yet |
+| Red, Blue | yes | yes | not yet |
+| Gold, Silver, Crystal | yes | yes | not yet |
+| Ruby, Sapphire, Emerald, FireRed, LeafGreen | yes | no | not yet |
+
+Any other Game Boy, Color or Advance game runs too, without the PC. More
+games follow by adding small profile files, see [profiles](profiles).
 
 > Status: milestone 1, early. The loop works end to end with a real
 > emulator core in automated tests, and the bedroom PC loop has been

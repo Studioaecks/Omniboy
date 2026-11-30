@@ -227,10 +227,11 @@ impl Session {
         if !saved.is_empty() {
             core.load_save_ram(&saved);
         }
+        let settle = profile.as_ref().map_or(0, |p| p.pc_on.settle);
         Ok(Session {
             core,
             profile,
-            watcher: Watcher::default(),
+            watcher: Watcher::new(settle),
             typist: Typist::default(),
             save_path,
             saved,
