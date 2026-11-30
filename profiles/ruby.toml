@@ -42,3 +42,51 @@ any_of = [
 # B closes the "booted up the PC" message and then the PC menu.
 hold = "b"
 max_frames = 900
+
+# The naming screen, so names can be typed on the real keyboard. Its
+# memory (namingScreenData) is shared with other screens, so the game's
+# running screen routine is checked too. That routine sits at one of two
+# addresses, depending on the revision.
+[typing]
+active = [
+  { addr = 0x02000000, eq = 2 },                # state: waiting for a button
+  { addr = 0x03001774, one_of = [0xA1, 0xC1] }, # gMain.callback2, lowest byte
+  { addr = 0x03001775, eq = 0x5A },
+  { addr = 0x03001776, eq = 0x0B },
+  { addr = 0x03001777, eq = 0x08 },
+]
+screen = 0x02000000
+text = 0x11          # textBuffer
+template = 0x34      # pointer to this screen's fixed settings
+scratch = 0x21       # unused filler bytes
+redraw = "b"         # delete: removes the filler letter and redraws the name
+submit = "start, a"  # Start jumps to OK, A confirms
+terminator = 0xFF
+max_len = 12
+upper = 0xBB
+lower = 0xD5
+
+[typing.extra]
+" " = 0x00
+"&" = 0x2D
+";" = 0x36
+"(" = 0x5C
+")" = 0x5D
+"!" = 0xAB
+"?" = 0xAC
+"." = 0xAD
+"-" = 0xAE
+"'" = 0xB4
+"," = 0xB8
+"/" = 0xBA
+":" = 0xF0
+"0" = 0xA1
+"1" = 0xA2
+"2" = 0xA3
+"3" = 0xA4
+"4" = 0xA5
+"5" = 0xA6
+"6" = 0xA7
+"7" = 0xA8
+"8" = 0xA9
+"9" = 0xAA

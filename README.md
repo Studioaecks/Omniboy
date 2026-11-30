@@ -11,17 +11,16 @@ Supported so far, in English:
 
 | Games | Bedroom PC | Typing names | Tried with a real game |
 | --- | --- | --- | --- |
-| Yellow | yes | yes | PC yes, typing not yet |
-| Red, Blue | yes | yes | not yet |
-| Gold, Silver, Crystal | yes | yes | not yet |
-| Ruby, Sapphire, Emerald, FireRed, LeafGreen | yes | no | not yet |
+| Red, Blue, Yellow | yes | yes | both |
+| Gold, Silver, Crystal | yes | yes | both |
+| Ruby, Sapphire, Emerald, FireRed, LeafGreen | yes | yes | the PC, typing not yet |
 
 Any other Game Boy, Color or Advance game runs too, without the PC. More
 games follow by adding small profile files, see [profiles](profiles).
 
-> Status: milestone 1, early. The loop works end to end with a real
-> emulator core in automated tests, and the bedroom PC loop has been
-> confirmed on Windows with a real cartridge dump.
+> Status: early, before the first release. The loop works end to end with
+> a real emulator core in automated tests, and the bedroom PC has been
+> confirmed on Windows with dumps of all eleven games.
 
 ## Bring your own game
 

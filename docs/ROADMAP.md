@@ -31,18 +31,16 @@ Two rules hold for every version:
 
 ## v1.0: the game is the way in
 
-- [x] Gold, Silver and Crystal profiles (not yet run with a real game).
-- [x] Type names on the real keyboard in Gold, Silver and Crystal (not yet
-      run with a real game).
+- [x] Gold, Silver and Crystal profiles.
+- [x] Type names on the real keyboard in Gold, Silver and Crystal.
 - [x] Release workflow: a version tag publishes packages for three systems.
 - [x] The clock of Gold, Silver and Crystal keeps running between sessions.
 - [x] A game list on the start screen, fed by a `games` folder, and
       "Change game" in the menu. Nothing has to be dragged in, which matters
       when the game is the desktop.
 - [x] `--restore-desktop` to undo "Start in the game" from outside.
-- [x] Ruby, Sapphire, Emerald, FireRed and LeafGreen profiles (not yet run
-      with a real game).
-- Typing names in the Advance games.
+- [x] Ruby, Sapphire, Emerald, FireRed and LeafGreen profiles.
+- [x] Typing names in the Advance games (not yet run with a real game).
 - Profiles for other languages of every supported game.
 - A guided setup that creates a dedicated Omniboy account whose "desktop" is
   the game, with a recovery key combination and a one-step uninstall.

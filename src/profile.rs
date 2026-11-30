@@ -59,6 +59,12 @@ pub struct Trigger {
 #[derive(Debug, Clone, Deserialize)]
 pub struct Condition {
     pub addr: u32,
+    /// Address of a 32-bit pointer. When given, the byte checked is the one
+    /// `addr` bytes past where that pointer points, and the condition is
+    /// false while the pointer is empty. For memory a game sets aside only
+    /// while one screen is open.
+    #[serde(default)]
+    pub via: Option<u32>,
     /// Bits of the byte that `eq` looks at. All of them when left out.
     #[serde(default)]
     pub mask: Option<u8>,
@@ -69,6 +75,16 @@ pub struct Condition {
     /// True when the byte is lower than this.
     #[serde(default)]
     pub lt: Option<u8>,
+    /// True when the byte is any of these.
+    #[serde(default)]
+    pub one_of: Option<Vec<u8>>,
+}
+
+/// Reads a 32-bit pointer the game keeps at `at`. None while it is empty
+/// or points below the console's working memory.
+pub fn follow(at: u32, read: &dyn Fn(u32) -> Option<u8>) -> Option<u32> {
+    let bytes = [read(at)?, read(at + 1)?, read(at + 2)?, read(at + 3)?];
+    Some(u32::from_le_bytes(bytes)).filter(|&p| p >= 0x0200_0000)
 }
 
 /// How the game's naming screen works, so names can be typed on the real
@@ -86,13 +102,31 @@ pub struct Typing {
     /// frame. Exactly one of `buffer` and `pointer` is given.
     #[serde(default)]
     pub pointer: Option<u32>,
+    /// For games that keep the name inside a block of memory belonging to
+    /// the naming screen: `text` is where the name sits in that block,
+    /// `template` where the block points at the screen's fixed settings
+    /// (whose second byte is the letter limit), and `scratch` a few bytes in
+    /// the block that the game no longer uses once the screen is up. The
+    /// block is at `screen`, or wherever the pointer at `screen_ptr` says.
+    #[serde(default)]
+    pub text: Option<u32>,
+    #[serde(default)]
+    pub template: Option<u32>,
+    #[serde(default)]
+    pub scratch: Option<u32>,
+    #[serde(default)]
+    pub screen: Option<u32>,
+    #[serde(default)]
+    pub screen_ptr: Option<u32>,
     /// With `pointer`: address of the game's own letter limit for this name.
     #[serde(default)]
     pub limit: Option<u32>,
     /// With `pointer`: the byte the game shows where the next letter goes.
     #[serde(default)]
     pub cursor: Option<u8>,
-    /// Address of the game's own count of entered letters.
+    /// Address of the game's own count of entered letters. Not used with
+    /// `text`.
+    #[serde(default)]
     pub length: u32,
     /// Byte that ends a name.
     pub terminator: u8,
@@ -143,13 +177,18 @@ impl Typing {
 
 fn check_conditions(id: &str, conditions: &[Condition]) -> anyhow::Result<()> {
     for c in conditions {
-        let given = [c.eq.is_some(), c.bit.is_some(), c.lt.is_some()]
-            .iter()
-            .filter(|&&x| x)
-            .count();
+        let given = [
+            c.eq.is_some(),
+            c.bit.is_some(),
+            c.lt.is_some(),
+            c.one_of.is_some(),
+        ]
+        .iter()
+        .filter(|&&x| x)
+        .count();
         anyhow::ensure!(
             given == 1,
-            "profile {}: condition at {:#06x} needs exactly one of `eq`, `bit` or `lt`",
+            "profile {}: condition at {:#06x} needs exactly one of `eq`, `bit`, `lt` or `one_of`",
             id,
             c.addr
         );
@@ -169,14 +208,21 @@ fn check_conditions(id: &str, conditions: &[Condition]) -> anyhow::Result<()> {
 /// True when every condition holds. An address the core cannot read counts
 /// as false.
 pub fn all_hold(conditions: &[Condition], read: &dyn Fn(u32) -> Option<u8>) -> bool {
-    conditions.iter().all(|c| match read(c.addr) {
-        None => false,
-        Some(v) => match (c.eq, c.bit, c.lt) {
-            (Some(e), _, _) => v & c.mask.unwrap_or(0xFF) == e,
-            (_, Some(b), _) => v & (1 << b) != 0,
-            (_, _, Some(l)) => v < l,
-            _ => false,
-        },
+    conditions.iter().all(|c| {
+        let addr = match c.via {
+            Some(at) => follow(at, read).map(|p| p.wrapping_add(c.addr)),
+            None => Some(c.addr),
+        };
+        match addr.and_then(read) {
+            None => false,
+            Some(v) => match (c.eq, c.bit, c.lt, &c.one_of) {
+                (Some(e), _, _, _) => v & c.mask.unwrap_or(0xFF) == e,
+                (_, Some(b), _, _) => v & (1 << b) != 0,
+                (_, _, Some(l), _) => v < l,
+                (_, _, _, Some(set)) => set.contains(&v),
+                _ => false,
+            },
+        }
     })
 }
 
@@ -219,9 +265,20 @@ impl Profile {
             );
             check_conditions(&p.id, &t.active)?;
             check_conditions(&p.id, &t.short_when)?;
+            let styles = [t.buffer.is_some(), t.pointer.is_some(), t.text.is_some()];
             anyhow::ensure!(
-                t.buffer.is_some() != t.pointer.is_some(),
-                "profile {}: typing needs exactly one of `buffer` and `pointer`",
+                styles.iter().filter(|&&x| x).count() == 1,
+                "profile {}: typing needs exactly one of `buffer`, `pointer` and `text`",
+                p.id
+            );
+            anyhow::ensure!(
+                t.text.is_none()
+                    || (t.template.is_some()
+                        && t.scratch.is_some()
+                        && t.redraw.is_some()
+                        && t.screen.is_some() != t.screen_ptr.is_some()),
+                "profile {}: typing with `text` also needs `template`, `scratch`, `redraw` \
+                 and one of `screen` and `screen_ptr`",
                 p.id
             );
             anyhow::ensure!(

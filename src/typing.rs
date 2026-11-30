@@ -6,7 +6,7 @@
 //! Some games then need one button tap to redraw the name. Others redraw it
 //! every frame by themselves.
 
-use crate::profile::Typing;
+use crate::profile::{Typing, follow};
 use crate::retro::pad;
 use std::collections::VecDeque;
 
@@ -29,6 +29,8 @@ pub struct Typist {
     queue: VecDeque<Action>,
     /// The tap in progress: buttons, press frames left, release frames left.
     tap: Option<(u16, u32, u32)>,
+    /// Four bytes to put back at an address once the button is let go.
+    undo: Option<(u32, [u8; 4])>,
 }
 
 impl Typist {
@@ -63,6 +65,8 @@ impl Typist {
     pub fn clear(&mut self) {
         self.queue.clear();
         self.tap = None;
+        // Whatever was to be put back belonged to a screen that is gone.
+        self.undo = None;
     }
 
     /// Call once per frame while the naming screen is open, before the
@@ -78,11 +82,9 @@ impl Typist {
             let buttons = match self.queue.pop_front()? {
                 Action::Tap(button) => 1u16 << button,
                 Action::Char(code) => {
-                    if !append(spec, code, read, write) {
-                        // Name full or memory unreadable: skip this one and
-                        // let the player's own input through this frame.
-                        return None;
-                    }
+                    // Name full or memory unreadable: skip this one and
+                    // let the player's own input through this frame.
+                    self.undo = append(spec, code, read, write)?;
                     // A game that redraws by itself gets a short pause with
                     // nothing held, so letters still arrive one at a time.
                     spec.redraw
@@ -96,8 +98,14 @@ impl Typist {
         let (buttons, press, release) = self.tap?;
         if press > 0 {
             self.tap = Some((buttons, press - 1, release));
-            Some(buttons)
-        } else if release > 1 {
+            return Some(buttons);
+        }
+        if let Some((at, bytes)) = self.undo.take() {
+            for (i, byte) in bytes.into_iter().enumerate() {
+                write(at + i as u32, byte);
+            }
+        }
+        if release > 1 {
             self.tap = Some((buttons, 0, release - 1));
             Some(0)
         } else {
@@ -107,18 +115,91 @@ impl Typist {
     }
 }
 
-/// Writes one character at the end of the name.
+/// Writes one character at the end of the name. None when it could not be
+/// added. Otherwise what, if anything, must be put back after the redraw.
 fn append(
     spec: &Typing,
     code: u8,
     read: &dyn Fn(u32) -> Option<u8>,
     write: &mut dyn FnMut(u32, u8) -> bool,
-) -> bool {
-    match (spec.buffer, spec.pointer) {
-        (Some(buffer), _) => append_to_buffer(spec, buffer, code, read, write),
-        (None, Some(pointer)) => append_through_pointer(spec, pointer, code, read, write),
-        (None, None) => false,
+) -> Option<Option<(u32, [u8; 4])>> {
+    match (spec.buffer, spec.pointer, spec.text) {
+        (Some(buffer), _, _) => append_to_buffer(spec, buffer, code, read, write).then_some(None),
+        (_, Some(pointer), _) => {
+            append_through_pointer(spec, pointer, code, read, write).then_some(None)
+        }
+        (_, _, Some(text)) => append_in_screen(spec, text, code, read, write),
+        _ => None,
     }
+}
+
+/// Most letters a name on these screens can have. The game's own buffer
+/// holds sixteen bytes.
+const SCREEN_NAME_ROOM: u32 = 13;
+
+/// For a game that keeps the name in a block belonging to its naming
+/// screen and only redraws it when a letter is added or deleted.
+///
+/// The typed letter is stored, with one filler letter after it. The caller
+/// then taps the game's delete button: the game removes the filler and
+/// redraws the whole name. For the very last place of a name there is no
+/// room for a filler within the game's letter limit, so for that one tap the
+/// screen is pointed at a copy of its settings that allows one letter more.
+/// The returned bytes point it back.
+fn append_in_screen(
+    spec: &Typing,
+    text: u32,
+    code: u8,
+    read: &dyn Fn(u32) -> Option<u8>,
+    write: &mut dyn FnMut(u32, u8) -> bool,
+) -> Option<Option<(u32, [u8; 4])>> {
+    const SETTINGS_LEN: u32 = 12;
+    let screen = match (spec.screen, spec.screen_ptr) {
+        (Some(at), _) => at,
+        (None, Some(ptr)) => follow(ptr, read)?,
+        (None, None) => return None,
+    };
+    let template_at = screen + spec.template?;
+    let settings = follow(template_at, read)?;
+    let own_limit = read(settings + 1)?;
+    let limit = u32::from(own_limit.min(spec.max_letters(read))).min(SCREEN_NAME_ROOM);
+    let name = screen + text;
+    let mut len = 0;
+    while len < limit && read(name + len)? != spec.terminator {
+        len += 1;
+    }
+    if len >= limit {
+        return None;
+    }
+    // The letter, a filler (a space) for the game to delete, and the end.
+    let stored = write(name + len, code)
+        && write(name + len + 1, 0x00)
+        && write(name + len + 2, spec.terminator);
+    if !stored {
+        return None;
+    }
+    if len + 1 < u32::from(own_limit) {
+        return Some(None);
+    }
+    // Last place: allow the filler by way of a copy of the settings.
+    let copy = screen + spec.scratch?;
+    for i in 0..SETTINGS_LEN {
+        let byte = if i == 1 {
+            own_limit + 1
+        } else {
+            read(settings + i)?
+        };
+        if !write(copy + i, byte) {
+            return None;
+        }
+    }
+    let original = settings.to_le_bytes();
+    for (i, byte) in copy.to_le_bytes().into_iter().enumerate() {
+        if !write(template_at + i as u32, byte) {
+            return None;
+        }
+    }
+    Some(Some((template_at, original)))
 }
 
 /// For a game that keeps the name in one fixed buffer.
@@ -411,5 +492,141 @@ mod tests {
         assert_eq!(m[&0xC6D2], 7);
         assert_eq!(m[&(0xD47D + 6)], 0x86, "the seventh letter is G");
         assert_eq!(m[&(0xD47D + 7)], END, "the end of the name is untouched");
+    }
+
+    /// A stand-in for the third-generation naming screen: its block of
+    /// memory, its fixed settings in the cartridge, and what its delete
+    /// button does.
+    struct AdvanceGame {
+        mem: RefCell<HashMap<u32, u8>>,
+        b_was_down: bool,
+        redraws: Vec<Vec<u8>>,
+    }
+
+    const SCREEN_PTR: u32 = 0x0203_9F94;
+    const SCREEN: u32 = 0x0200_4000;
+    const SETTINGS: u32 = 0x0858_0000;
+
+    impl AdvanceGame {
+        fn new(limit: u8) -> AdvanceGame {
+            let mut mem = HashMap::new();
+            let mut put32 = |at: u32, v: u32| {
+                for (i, b) in v.to_le_bytes().into_iter().enumerate() {
+                    mem.insert(at + i as u32, b);
+                }
+            };
+            put32(SCREEN_PTR, SCREEN);
+            put32(SCREEN + 0x1E28, SETTINGS);
+            for i in 0..12 {
+                mem.insert(SETTINGS + i, 0x30 + i as u8);
+            }
+            mem.insert(SETTINGS + 1, limit);
+            for i in 0..16 {
+                mem.insert(SCREEN + 0x1800 + i, 0xFF);
+            }
+            for i in 0..16 {
+                mem.insert(SCREEN + 0x1E00 + i, 0xEE);
+            }
+            mem.insert(SCREEN + 0x1E10, 2);
+            AdvanceGame {
+                mem: RefCell::new(mem),
+                b_was_down: false,
+                redraws: Vec::new(),
+            }
+        }
+
+        fn get(&self, at: u32) -> u8 {
+            self.mem.borrow()[&at]
+        }
+
+        fn get32(&self, at: u32) -> u32 {
+            u32::from_le_bytes([0, 1, 2, 3].map(|i| self.get(at + i)))
+        }
+
+        fn name(&self) -> Vec<u8> {
+            (0..16)
+                .map(|i| self.get(SCREEN + 0x1800 + i))
+                .take_while(|&b| b != 0xFF)
+                .collect()
+        }
+
+        fn frame(&mut self, typist: &mut Typist, spec: &Typing) -> Option<u16> {
+            let buttons = {
+                let read = |a: u32| self.mem.borrow().get(&a).copied();
+                let mut write = |a: u32, v: u8| {
+                    // The cartridge cannot be written.
+                    a < 0x0800_0000 && self.mem.borrow_mut().insert(a, v).is_some()
+                };
+                typist.step(spec, &read, &mut write)
+            };
+            let b_down = buttons.is_some_and(|b| b & (1 << pad::B) != 0);
+            if b_down && !self.b_was_down {
+                // The game's delete: find the last letter within the limit
+                // its settings give, draw the name without it, end it there.
+                let settings = self.get32(SCREEN + 0x1E28);
+                let limit = u32::from(self.get(settings + 1));
+                let text = SCREEN + 0x1800;
+                let index = (1..limit)
+                    .rev()
+                    .find(|&i| self.get(text + i) != 0xFF)
+                    .unwrap_or(0);
+                self.mem.borrow_mut().insert(text + index, 0x00);
+                let drawn: Vec<u8> = (0..limit).map(|i| self.get(text + i)).collect();
+                self.redraws.push(drawn);
+                self.mem.borrow_mut().insert(text + index, 0xFF);
+            }
+            self.b_was_down = b_down;
+            buttons
+        }
+    }
+
+    fn advance_spec() -> Typing {
+        Profile::built_in()
+            .into_iter()
+            .find(|p| p.id == "emerald")
+            .unwrap()
+            .typing
+            .unwrap()
+    }
+
+    #[test]
+    fn third_generation_names_fill_up_to_the_last_place() {
+        let spec = advance_spec();
+        let mut game = AdvanceGame::new(7);
+        assert!(spec.is_active(&|a| game.mem.borrow().get(&a).copied()));
+        let mut typist = Typist::default();
+        for ch in "Alexand".chars() {
+            assert!(typist.type_char(&spec, ch));
+        }
+        // An eighth letter must not get in.
+        typist.type_char(&spec, 'r');
+        for _ in 0..400 {
+            game.frame(&mut typist, &spec);
+        }
+        let want = [0xBB, 0xE0, 0xD9, 0xEC, 0xD5, 0xE2, 0xD8];
+        assert_eq!(game.name(), want, "A l e x a n d");
+        assert_eq!(game.redraws.len(), 7, "one redraw for each letter");
+        // The last redraw showed the whole name, the filler drawn as a space.
+        assert_eq!(&game.redraws[6][..7], want);
+        assert_eq!(
+            game.get32(SCREEN + 0x1E28),
+            SETTINGS,
+            "the screen points at its own settings again"
+        );
+        assert_eq!(game.get(SCREEN + 0x1800 + 7), 0xFF, "the name ends cleanly");
+    }
+
+    #[test]
+    fn third_generation_typing_waits_for_the_screen() {
+        let spec = advance_spec();
+        let game = AdvanceGame::new(10);
+        // The screen is fading in.
+        game.mem.borrow_mut().insert(SCREEN + 0x1E10, 1);
+        assert!(!spec.is_active(&|a| game.mem.borrow().get(&a).copied()));
+        // The screen is closed and its memory given back.
+        for i in 0..4 {
+            game.mem.borrow_mut().insert(SCREEN_PTR + i, 0);
+        }
+        assert!(!spec.is_active(&|a| game.mem.borrow().get(&a).copied()));
     }
 }
