@@ -7,6 +7,9 @@ const BUILT_IN: &[&str] = &[
     include_str!("../profiles/yellow.toml"),
     include_str!("../profiles/red.toml"),
     include_str!("../profiles/blue.toml"),
+    include_str!("../profiles/gold.toml"),
+    include_str!("../profiles/silver.toml"),
+    include_str!("../profiles/crystal.toml"),
 ];
 
 #[derive(Debug, Clone, Deserialize)]
@@ -202,7 +205,7 @@ mod tests {
     fn built_in_profiles_parse() {
         let all = Profile::built_in();
         let ids: Vec<&str> = all.iter().map(|p| p.id.as_str()).collect();
-        assert_eq!(ids, ["yellow", "red", "blue"]);
+        assert_eq!(ids, ["yellow", "red", "blue", "gold", "silver", "crystal"]);
         // No two profiles may claim the same game.
         let mut hashes: Vec<&String> = all.iter().flat_map(|p| &p.sha1).collect();
         let mut titles: Vec<&String> = all.iter().filter_map(|p| p.header_title.as_ref()).collect();
@@ -233,6 +236,31 @@ mod tests {
             !holds(&mem),
             "a PC menu somewhere else is not the bedroom PC"
         );
+    }
+
+    #[test]
+    fn crystal_trigger_needs_the_house_pc_menu_in_the_bedroom() {
+        let p = Profile::built_in()
+            .into_iter()
+            .find(|p| p.id == "crystal")
+            .unwrap();
+        let mut mem: HashMap<u32, u8> = HashMap::from([
+            (0xDCB5, 24),
+            (0xDCB6, 7),
+            (0xCF76, 1),
+            (0xCF86, 0x3E),
+            (0xCF87, 0x57),
+        ]);
+        let holds = |m: &HashMap<u32, u8>| p.pc_on.holds(&|a| m.get(&a).copied());
+        assert!(holds(&mem));
+        mem.insert(0xCF86, 0x00);
+        assert!(!holds(&mem), "another menu is open");
+        mem.insert(0xCF86, 0x3E);
+        mem.insert(0xCF76, 0);
+        assert!(!holds(&mem), "the same menu reached from a shop PC");
+        mem.insert(0xCF76, 1);
+        mem.insert(0xDCB6, 3);
+        assert!(!holds(&mem), "another room");
     }
 
     #[test]

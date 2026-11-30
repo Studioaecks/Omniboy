@@ -7,8 +7,9 @@ your character switches on the PC in their bedroom, the game steps aside and
 the real computer appears. When you are done, you leave the computer and
 land back in the game on the same frame.
 
-Supported so far: the Yellow, Red and Blue Versions of the first-generation
-monster-collecting games for Game Boy. More games follow by adding small
+Supported so far: the Red, Blue and Yellow Versions and the Gold, Silver and
+Crystal Versions of the monster-collecting games for Game Boy and Game Boy
+Color. More games follow by adding small
 profile files, see [profiles](profiles).
 
 > Status: milestone 1, early. The loop works end to end with a real
@@ -59,7 +60,7 @@ copies it in on first start and never changes your original.
 | Hold left button and drag | Move in the direction you drag |
 | Controller | Bottom face button is A, right one is B, D-pad or left stick moves, Start and Select as labelled. Start and Select together open the Omniboy menu. |
 
-**Typing names.** When the game asks for a name, type it on the keyboard and
+**Typing names** (Red, Blue and Yellow so far). When the game asks for a name, type it on the keyboard and
 press Enter. Backspace deletes. The game's own letter grid still works with
 the arrow keys and Enter. Letter keys and Shift go back to being game
 buttons when the naming screen closes.
@@ -104,6 +105,12 @@ reg delete "HKCU\Software\Microsoft\Windows NT\CurrentVersion\Winlogon" /v Shell
 Then sign out and in. Messages from Omniboy are written to
 `omniboy-data/omniboy.log`.
 
+### Known trade-off
+
+The bedroom PC now always leads to the real computer, so the item storage
+the game keeps on that PC is not reachable there. The same storage is
+available from the PC in any in-game shop or centre that has one.
+
 ## Building
 
 ```
@@ -135,6 +142,12 @@ OMNIBOY_TEST_CORE=/path/to/mgba_libretro.so cargo test
 | Program | `src/main.rs`, `src/ui.rs`, `src/audio.rs` | Window, timing, input, menu, sound. |
 
 Where this is going: [docs/ROADMAP.md](docs/ROADMAP.md).
+
+## Releasing
+
+Pushing a tag that starts with `v` (for example `v0.1.0`) makes the build
+workflow publish a GitHub release with one zip for each of Windows, Linux
+and macOS, each holding Omniboy and the mGBA core.
 
 ## Licence
 

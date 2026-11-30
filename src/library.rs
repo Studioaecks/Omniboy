@@ -109,7 +109,13 @@ pub fn find_profile<'a>(info: &RomInfo, profiles: &'a [Profile]) -> Option<(&'a 
     let title = info.title.as_deref()?;
     profiles
         .iter()
-        .find(|p| p.header_title.as_deref() == Some(title))
+        .find(|p| {
+            // Newer cartridges put a four-letter maker code right after
+            // the title, so the profile's title only has to be the start.
+            p.header_title
+                .as_deref()
+                .is_some_and(|t| title.starts_with(t))
+        })
         .map(|p| (p, Match::TitleOnly))
 }
 
@@ -145,6 +151,14 @@ mod tests {
         let info = identify(&fake_gb("POKEMON YELLOW"), Some(Path::new("x.gbc")));
         let (p, m) = find_profile(&info, &profiles).unwrap();
         assert_eq!((p.id.as_str(), m), ("yellow", Match::TitleOnly));
+    }
+
+    #[test]
+    fn title_followed_by_a_maker_code_still_matches() {
+        let profiles = Profile::built_in();
+        let info = identify(&fake_gb("POKEMON_GLDAAUE"), Some(Path::new("x.gbc")));
+        let (p, m) = find_profile(&info, &profiles).unwrap();
+        assert_eq!((p.id.as_str(), m), ("gold", Match::TitleOnly));
     }
 
     #[test]

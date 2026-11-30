@@ -1,0 +1,22 @@
+# Omniboy game profile. See yellow.toml for what each part means.
+# Addresses come from the public symbol files of the pret/pokecrystal
+# disassembly project.
+
+id = "crystal"
+label = "Crystal Version"
+platform = "gb"
+sha1 = ["f4cd194bdee0d04ca4eac29e09b8e4e9d818c133", "f2f52230b536214ef7c9924f483392993e226cfb"]
+header_title = "PM_CRYSTAL"
+
+[pc_on]
+all = [
+  { addr = 0xDCB5, eq = 24 },    # wMapGroup == NEW_BARK
+  { addr = 0xDCB6, eq = 7 },     # wMapNumber == PLAYERS_HOUSE_2F
+  { addr = 0xCF76, eq = 1 },     # wWhichIndexSet == PLAYERSPC_HOUSE
+  { addr = 0xCF86, eq = 0x3E },  # wMenuDataPointer, low byte
+  { addr = 0xCF87, eq = 0x57 },  # wMenuDataPointer, high byte: the player's PC menu is the open menu
+]
+
+[on_return]
+hold = "b"
+max_frames = 600

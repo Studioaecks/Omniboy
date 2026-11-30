@@ -74,7 +74,48 @@ jobs:
           curl -fsSL "https://buildbot.libretro.com/nightly/$url" -o core.zip
           unzip -o core.zip -d package/cores
 
+      - name: Note where the core comes from
+        shell: bash
+        run: |
+          cat > package/cores/ABOUT-THE-CORE.txt <<'EOF'
+          The mgba_libretro file in this folder is the mGBA emulator core,
+          built by the libretro project. It is a separate work from Omniboy,
+          licensed under the Mozilla Public License 2.0.
+
+          Source code: https://github.com/mgba-emu/mgba
+          Licence:     https://www.mozilla.org/MPL/2.0/
+          EOF
+
       - uses: actions/upload-artifact@v4
         with:
           name: omniboy-${{ runner.os }}
           path: package
+
+  # Pushing a tag such as v0.1.0 publishes a release with one zip per system.
+  release:
+    name: Publish release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: packages
+      - name: Zip the packages
+        run: |
+          cd packages
+          for dir in omniboy-*; do
+            test -n "$(ls "$dir/cores" | grep libretro)" || { echo "$dir has no emulator core"; exit 1; }
+            chmod +x "$dir/omniboy" 2>/dev/null || true
+            (cd "$dir" && zip -r "../$dir-${GITHUB_REF_NAME}.zip" .)
+          done
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" packages/*.zip \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Omniboy $GITHUB_REF_NAME" \
+            --generate-notes
