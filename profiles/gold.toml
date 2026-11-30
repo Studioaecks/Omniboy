@@ -20,3 +20,52 @@ all = [
 [on_return]
 hold = "b"
 max_frames = 600
+
+# The naming screen, so names can be typed on the real keyboard. This game
+# writes the name straight to where it belongs and redraws it every frame.
+[typing]
+active = [
+  { addr = 0xCE63, eq = 1 },     # wJumptableIndex: the screen is reading buttons
+  { addr = 0xC3A0, eq = 0x60 },  # wTilemap, top left: the naming screen border
+  { addr = 0xC4E9, eq = 0x83 },  # wTilemap, bottom row: "D" of DEL
+  { addr = 0xC4EA, eq = 0x84 },  # "E" of DEL
+  { addr = 0xC4EF, eq = 0x84 },  # "E" of END
+  { addr = 0xC4F0, eq = 0x8D },  # "N" of END
+  { addr = 0xC5D3, lt = 11 },    # wNamingScreenMaxNameLength: a name, not a mail message
+]
+pointer = 0xC5D0     # wNamingScreenDestinationPointer
+length = 0xC5D2      # wNamingScreenCurNameLength
+limit = 0xC5D3       # wNamingScreenMaxNameLength
+cursor = 0xF2        # the mark under the next letter
+terminator = 0x50
+submit = "start, a"  # Start jumps to END, A confirms
+max_len = 10
+upper = 0x80
+lower = 0xA0
+
+[typing.extra]
+" " = 0x7F
+"(" = 0x9A
+")" = 0x9B
+":" = 0x9C
+";" = 0x9D
+"[" = 0x9E
+"]" = 0x9F
+"'" = 0xE0
+"-" = 0xE3
+"?" = 0xE6
+"!" = 0xE7
+"." = 0xE8
+"&" = 0xE9
+"/" = 0xF3
+"," = 0xF4
+"0" = 0xF6
+"1" = 0xF7
+"2" = 0xF8
+"3" = 0xF9
+"4" = 0xFA
+"5" = 0xFB
+"6" = 0xFC
+"7" = 0xFD
+"8" = 0xFE
+"9" = 0xFF

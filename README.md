@@ -62,7 +62,7 @@ copies it in on first start and never changes your original.
 | Hold left button and drag | Move in the direction you drag |
 | Controller | Bottom face button is A, right one is B, D-pad or left stick moves, Start and Select as labelled. Start and Select together open the Omniboy menu. |
 
-**Typing names** (Red, Blue and Yellow so far). When the game asks for a name, type it on the keyboard and
+**Typing names.** When the game asks for a name, type it on the keyboard and
 press Enter. Backspace deletes. The game's own letter grid still works with
 the arrow keys and Enter. Letter keys and Shift go back to being game
 buttons when the naming screen closes.

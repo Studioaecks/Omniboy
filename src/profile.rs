@@ -1,5 +1,6 @@
 //! Game profiles: how Omniboy recognises a game and spots the bedroom PC.
 
+use crate::retro::pad;
 use serde::Deserialize;
 
 /// Profiles compiled into the binary. They are plain data, see `profiles/`.
@@ -53,16 +54,31 @@ pub struct Condition {
 pub struct Typing {
     /// Conditions that all hold while the naming screen is open.
     pub active: Vec<Condition>,
-    /// Address of the name being entered.
-    pub buffer: u32,
+    /// Address of the name being entered, for games that keep it in one
+    /// fixed place.
+    #[serde(default)]
+    pub buffer: Option<u32>,
+    /// Address of a two-byte pointer to the name being entered, for games
+    /// that write the name straight to where it belongs and redraw it every
+    /// frame. Exactly one of `buffer` and `pointer` is given.
+    #[serde(default)]
+    pub pointer: Option<u32>,
+    /// With `pointer`: address of the game's own letter limit for this name.
+    #[serde(default)]
+    pub limit: Option<u32>,
+    /// With `pointer`: the byte the game shows where the next letter goes.
+    #[serde(default)]
+    pub cursor: Option<u8>,
     /// Address of the game's own count of entered letters.
     pub length: u32,
     /// Byte that ends a name.
     pub terminator: u8,
-    /// Button that makes the game redraw the name. With the count at zero
-    /// it must do nothing else.
-    pub redraw: String,
-    /// Button that confirms the name.
+    /// With `buffer`: button that makes the game redraw the name. With the
+    /// count at zero it must do nothing else.
+    #[serde(default)]
+    pub redraw: Option<String>,
+    /// Buttons that confirm the name, tapped one after another and
+    /// separated by commas.
     pub submit: String,
     /// Most letters a name can have.
     pub max_len: u8,
@@ -85,7 +101,7 @@ impl Typing {
     }
 
     /// The letter limit that applies right now.
-    pub fn limit(&self, read: &dyn Fn(u32) -> Option<u8>) -> u8 {
+    pub fn max_letters(&self, read: &dyn Fn(u32) -> Option<u8>) -> u8 {
         match self.short_len {
             Some(short) if !self.short_when.is_empty() && all_hold(&self.short_when, read) => short,
             _ => self.max_len,
@@ -163,6 +179,18 @@ impl Profile {
             );
             check_conditions(&p.id, &t.active)?;
             check_conditions(&p.id, &t.short_when)?;
+            anyhow::ensure!(
+                t.buffer.is_some() != t.pointer.is_some(),
+                "profile {}: typing needs exactly one of `buffer` and `pointer`",
+                p.id
+            );
+            anyhow::ensure!(
+                t.submit
+                    .split(',')
+                    .all(|b| pad::by_name(b.trim()).is_some()),
+                "profile {}: typing has an unknown `submit` button",
+                p.id
+            );
         }
         Ok(p)
     }

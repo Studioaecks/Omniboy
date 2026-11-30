@@ -32,6 +32,8 @@ Two rules hold for every version:
 ## v1.0: the game is the way in
 
 - [x] Gold, Silver and Crystal profiles (not yet run with a real game).
+- [x] Type names on the real keyboard in Gold, Silver and Crystal (not yet
+      run with a real game).
 - [x] Release workflow: a version tag publishes packages for three systems.
 - Profiles for the other Game Boy, Color and Advance generations.
 - A guided setup that creates a dedicated Omniboy account whose "desktop" is
