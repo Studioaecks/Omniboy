@@ -7,9 +7,17 @@ your character switches on the PC in their bedroom, the game steps aside and
 the real computer appears. When you are done, you leave the computer and
 land back in the game on the same frame.
 
-Supported so far: the Yellow, Red and Blue Versions of the first-generation
-monster-collecting games for Game Boy. More games follow by adding small
-profile files, see [profiles](profiles).
+Supported so far, in English:
+
+| Games | Bedroom PC | Typing names | Tried with a real game |
+| --- | --- | --- | --- |
+| Yellow | yes | yes | PC yes, typing not yet |
+| Red, Blue | yes | yes | not yet |
+| Gold, Silver, Crystal | yes | yes | not yet |
+| Ruby, Sapphire, Emerald, FireRed, LeafGreen | yes | no | not yet |
+
+Any other Game Boy, Color or Advance game runs too, without the PC. More
+games follow by adding small profile files, see [profiles](profiles).
 
 > Status: milestone 1, early. The loop works end to end with a real
 > emulator core in automated tests, and the bedroom PC loop has been
@@ -35,17 +43,22 @@ names are used only to say which cartridges Omniboy is compatible with.
 
 ## Running it
 
-1. Get Omniboy from the [releases page](../../releases) and unpack it
-   anywhere, including a USB drive.
+1. Get Omniboy and unpack it anywhere, including a USB drive. The first
+   public release will be v1.0 on the [releases page](../../releases).
+   Until then, packages come from the `omniboy-<system>` files attached to
+   the latest run of the build workflow under the Actions tab.
 2. Make sure the `cores` folder beside the program holds the mGBA core
    (`mgba_libretro.dll` on Windows, `.so` on Linux, `.dylib` on macOS).
    Release packages include it. If you build Omniboy yourself, get the core
    from the libretro project or build it from the mGBA source.
-3. Start Omniboy and drop your game file onto its window. It remembers the
-   game for next time.
+3. Put your game files in the `games` folder beside the program and start
+   Omniboy. Pick a game from the list with the arrow keys and Enter. You
+   can also drop a game file onto the window from anywhere. Omniboy starts
+   the game you played last, and **Change game** in its menu brings the
+   list back.
 
 Everything Omniboy writes (settings, saves) goes in an `omniboy-data` folder
-beside the program. If a save file sits next to your game file, Omniboy
+beside the program. The clock of games that have one is kept with the save. If a save file sits next to your game file, Omniboy
 copies it in on first start and never changes your original.
 
 | Input | Does |
@@ -101,8 +114,17 @@ folder was moved), press Ctrl+Alt+Del, open Task Manager, choose
 reg delete "HKCU\Software\Microsoft\Windows NT\CurrentVersion\Winlogon" /v Shell /f
 ```
 
+If Omniboy itself still starts, running it once as
+`omniboy --restore-desktop` does the same thing.
+
 Then sign out and in. Messages from Omniboy are written to
 `omniboy-data/omniboy.log`.
+
+### Computer or item storage
+
+When the bedroom PC is switched on, Omniboy asks where it should lead.
+**Computer** hands the screen to the real computer. **Item storage** (or
+Backspace) stays in the game, on the PC's own storage menu.
 
 ## Building
 
@@ -135,6 +157,13 @@ OMNIBOY_TEST_CORE=/path/to/mgba_libretro.so cargo test
 | Program | `src/main.rs`, `src/ui.rs`, `src/audio.rs` | Window, timing, input, menu, sound. |
 
 Where this is going: [docs/ROADMAP.md](docs/ROADMAP.md).
+
+## Releasing
+
+The first public release is v1.0, so no tag is pushed before then.
+Pushing a tag that starts with `v` (for example `v1.0.0`) makes the build
+workflow publish a GitHub release with one zip for each of Windows, Linux
+and macOS, each holding Omniboy and the mGBA core.
 
 ## Licence
 

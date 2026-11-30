@@ -48,6 +48,7 @@ pub mod pad {
 const ENV_GET_CAN_DUPE: c_uint = 3;
 const ENV_GET_SYSTEM_DIRECTORY: c_uint = 9;
 const ENV_SET_PIXEL_FORMAT: c_uint = 10;
+const ENV_GET_VARIABLE: c_uint = 15;
 const ENV_GET_SAVE_DIRECTORY: c_uint = 31;
 const ENV_SET_MEMORY_MAPS: c_uint = 36;
 /// Memory map flag: the core never changes this block, and nobody may.
@@ -58,6 +59,7 @@ const DEVICE_JOYPAD: c_uint = 1;
 const JOYPAD_MASK: c_uint = 256;
 
 const MEMORY_SAVE_RAM: c_uint = 0;
+const MEMORY_RTC: c_uint = 1;
 const MEMORY_SYSTEM_RAM: c_uint = 2;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -153,6 +155,21 @@ struct Shared {
     save_dir: CString,
 }
 
+/// One core option: the core fills in `key` and asks for `value`.
+#[repr(C)]
+struct Variable {
+    key: *const c_char,
+    value: *const c_char,
+}
+
+/// The few core options Omniboy sets. Every Game Boy game runs as on a
+/// Game Boy Color. Left to itself the core starts some games as on a Super
+/// Game Boy, at another speed and inside a picture frame.
+const CORE_OPTIONS: [(&CStr, &CStr); 2] = [
+    (c"mgba_gb_model", c"Game Boy Color"),
+    (c"mgba_sgb_borders", c"OFF"),
+];
+
 static SHARED: Mutex<Option<Shared>> = Mutex::new(None);
 
 fn with_shared<R>(f: impl FnOnce(&mut Shared) -> R) -> Option<R> {
@@ -183,6 +200,21 @@ unsafe extern "C" fn on_environment(cmd: c_uint, data: *mut c_void) -> bool {
             *(data as *mut *const c_char) = s.save_dir.as_ptr();
         })
         .is_some(),
+        ENV_GET_VARIABLE => {
+            let var = unsafe { &mut *(data as *mut Variable) };
+            if var.key.is_null() {
+                return false;
+            }
+            let key = unsafe { CStr::from_ptr(var.key) };
+            match CORE_OPTIONS.iter().find(|(k, _)| *k == key) {
+                Some((_, value)) => {
+                    var.value = value.as_ptr();
+                    true
+                }
+                // Any other option keeps the core's default.
+                None => false,
+            }
+        }
         ENV_SET_MEMORY_MAPS => {
             let map = unsafe { &*(data as *const MemoryMap) };
             if map.descriptors.is_null() {
@@ -480,16 +512,30 @@ impl Core {
         self.memory(MEMORY_SYSTEM_RAM)
     }
 
-    /// The cartridge's battery save.
-    pub fn save_ram(&self) -> &[u8] {
-        self.memory(MEMORY_SAVE_RAM)
+    /// The cartridge's battery save. A cartridge with a clock has the
+    /// clock's state added at the end, the way mGBA's own save files do.
+    pub fn save_ram(&self) -> Vec<u8> {
+        let mut save = self.memory(MEMORY_SAVE_RAM).to_vec();
+        if !save.is_empty() {
+            save.extend_from_slice(self.memory(MEMORY_RTC));
+        }
+        save
     }
 
-    /// Puts an existing save into the cartridge. Call before the first frame.
+    /// Puts an existing save into the cartridge, and the clock's state if
+    /// the save carries one. Call before the first frame.
     pub fn load_save_ram(&mut self, save: &[u8]) {
         let ram = self.memory_mut(MEMORY_SAVE_RAM);
         let n = ram.len().min(save.len());
         ram[..n].copy_from_slice(&save[..n]);
+        let rest = &save[n..];
+        let clock = self.memory_mut(MEMORY_RTC);
+        // Older files leave out the clock's last four bytes. A block of
+        // nothing but 0xFF is a clock the core never wrote.
+        if !clock.is_empty() && rest.len() + 4 >= clock.len() && rest.iter().any(|&b| b != 0xFF) {
+            let n = clock.len().min(rest.len());
+            clock[..n].copy_from_slice(&rest[..n]);
+        }
     }
 
     /// Reads one byte of the console's memory by the address the game

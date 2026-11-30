@@ -1,5 +1,6 @@
 //! Game profiles: how Omniboy recognises a game and spots the bedroom PC.
 
+use crate::retro::pad;
 use serde::Deserialize;
 
 /// Profiles compiled into the binary. They are plain data, see `profiles/`.
@@ -7,6 +8,14 @@ const BUILT_IN: &[&str] = &[
     include_str!("../profiles/yellow.toml"),
     include_str!("../profiles/red.toml"),
     include_str!("../profiles/blue.toml"),
+    include_str!("../profiles/gold.toml"),
+    include_str!("../profiles/silver.toml"),
+    include_str!("../profiles/crystal.toml"),
+    include_str!("../profiles/ruby.toml"),
+    include_str!("../profiles/sapphire.toml"),
+    include_str!("../profiles/emerald.toml"),
+    include_str!("../profiles/firered.toml"),
+    include_str!("../profiles/leafgreen.toml"),
 ];
 
 #[derive(Debug, Clone, Deserialize)]
@@ -27,14 +36,32 @@ pub struct Profile {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Trigger {
+    /// Conditions that must all hold.
+    #[serde(default)]
     pub all: Vec<Condition>,
+    /// Groups of conditions. When given, at least one whole group must
+    /// hold as well. For a game with more than one possible bedroom.
+    #[serde(default)]
+    pub any_of: Vec<Vec<Condition>>,
+    /// Frames the conditions must hold without a break before they count.
+    /// For a game whose PC flickers while it switches on.
+    #[serde(default)]
+    pub settle: u32,
+    /// Button tapped once when the player picks the game's own storage, for
+    /// a game that shows a message before its PC menu.
+    #[serde(default)]
+    pub storage_tap: Option<String>,
 }
 
 /// One check against a byte of the game's memory, addressed as the game
-/// itself sees it (for Game Boy: the 16-bit bus address).
+/// itself sees it (Game Boy: the 16-bit bus address, Game Boy Advance: the
+/// 32-bit one).
 #[derive(Debug, Clone, Deserialize)]
 pub struct Condition {
     pub addr: u32,
+    /// Bits of the byte that `eq` looks at. All of them when left out.
+    #[serde(default)]
+    pub mask: Option<u8>,
     #[serde(default)]
     pub eq: Option<u8>,
     #[serde(default)]
@@ -50,16 +77,31 @@ pub struct Condition {
 pub struct Typing {
     /// Conditions that all hold while the naming screen is open.
     pub active: Vec<Condition>,
-    /// Address of the name being entered.
-    pub buffer: u32,
+    /// Address of the name being entered, for games that keep it in one
+    /// fixed place.
+    #[serde(default)]
+    pub buffer: Option<u32>,
+    /// Address of a two-byte pointer to the name being entered, for games
+    /// that write the name straight to where it belongs and redraw it every
+    /// frame. Exactly one of `buffer` and `pointer` is given.
+    #[serde(default)]
+    pub pointer: Option<u32>,
+    /// With `pointer`: address of the game's own letter limit for this name.
+    #[serde(default)]
+    pub limit: Option<u32>,
+    /// With `pointer`: the byte the game shows where the next letter goes.
+    #[serde(default)]
+    pub cursor: Option<u8>,
     /// Address of the game's own count of entered letters.
     pub length: u32,
     /// Byte that ends a name.
     pub terminator: u8,
-    /// Button that makes the game redraw the name. With the count at zero
-    /// it must do nothing else.
-    pub redraw: String,
-    /// Button that confirms the name.
+    /// With `buffer`: button that makes the game redraw the name. With the
+    /// count at zero it must do nothing else.
+    #[serde(default)]
+    pub redraw: Option<String>,
+    /// Buttons that confirm the name, tapped one after another and
+    /// separated by commas.
     pub submit: String,
     /// Most letters a name can have.
     pub max_len: u8,
@@ -82,7 +124,7 @@ impl Typing {
     }
 
     /// The letter limit that applies right now.
-    pub fn limit(&self, read: &dyn Fn(u32) -> Option<u8>) -> u8 {
+    pub fn max_letters(&self, read: &dyn Fn(u32) -> Option<u8>) -> u8 {
         match self.short_len {
             Some(short) if !self.short_when.is_empty() && all_hold(&self.short_when, read) => short,
             _ => self.max_len,
@@ -111,6 +153,12 @@ fn check_conditions(id: &str, conditions: &[Condition]) -> anyhow::Result<()> {
             id,
             c.addr
         );
+        anyhow::ensure!(
+            c.mask.is_none() || c.eq.is_some(),
+            "profile {}: `mask` at {:#06x} only goes with `eq`",
+            id,
+            c.addr
+        );
         if let Some(b) = c.bit {
             anyhow::ensure!(b < 8, "profile {}: bit {} is out of range", id, b);
         }
@@ -124,7 +172,7 @@ pub fn all_hold(conditions: &[Condition], read: &dyn Fn(u32) -> Option<u8>) -> b
     conditions.iter().all(|c| match read(c.addr) {
         None => false,
         Some(v) => match (c.eq, c.bit, c.lt) {
-            (Some(e), _, _) => v == e,
+            (Some(e), _, _) => v & c.mask.unwrap_or(0xFF) == e,
             (_, Some(b), _) => v & (1 << b) != 0,
             (_, _, Some(l)) => v < l,
             _ => false,
@@ -147,11 +195,22 @@ impl Profile {
     pub fn parse(text: &str) -> anyhow::Result<Profile> {
         let p: Profile = toml::from_str(text)?;
         anyhow::ensure!(
-            !p.pc_on.all.is_empty(),
+            !p.pc_on.all.is_empty() || !p.pc_on.any_of.is_empty(),
             "profile {} has an empty trigger",
             p.id
         );
         check_conditions(&p.id, &p.pc_on.all)?;
+        if let Some(b) = &p.pc_on.storage_tap {
+            anyhow::ensure!(
+                pad::by_name(b).is_some(),
+                "profile {}: unknown `storage_tap` button",
+                p.id
+            );
+        }
+        for group in &p.pc_on.any_of {
+            anyhow::ensure!(!group.is_empty(), "profile {} has an empty group", p.id);
+            check_conditions(&p.id, group)?;
+        }
         if let Some(t) = &p.typing {
             anyhow::ensure!(
                 !t.active.is_empty(),
@@ -160,6 +219,18 @@ impl Profile {
             );
             check_conditions(&p.id, &t.active)?;
             check_conditions(&p.id, &t.short_when)?;
+            anyhow::ensure!(
+                t.buffer.is_some() != t.pointer.is_some(),
+                "profile {}: typing needs exactly one of `buffer` and `pointer`",
+                p.id
+            );
+            anyhow::ensure!(
+                t.submit
+                    .split(',')
+                    .all(|b| pad::by_name(b.trim()).is_some()),
+                "profile {}: typing has an unknown `submit` button",
+                p.id
+            );
         }
         Ok(p)
     }
@@ -175,20 +246,33 @@ impl Profile {
 impl Trigger {
     pub fn holds(&self, read: &dyn Fn(u32) -> Option<u8>) -> bool {
         all_hold(&self.all, read)
+            && (self.any_of.is_empty() || self.any_of.iter().any(|group| all_hold(group, read)))
     }
 }
 
 /// Turns the level "trigger holds" into the event "trigger just became true".
 #[derive(Debug, Default)]
 pub struct Watcher {
+    /// Frames the trigger must hold before it counts as on.
+    settle: u32,
+    held: u32,
     was: bool,
 }
 
 impl Watcher {
+    pub fn new(settle: u32) -> Watcher {
+        Watcher {
+            settle,
+            ..Watcher::default()
+        }
+    }
+
     /// Call once per emulated frame. Returns true on the rising edge only.
     pub fn update(&mut self, now: bool) -> bool {
-        let fired = now && !self.was;
-        self.was = now;
+        self.held = if now { self.held.saturating_add(1) } else { 0 };
+        let on = self.held > self.settle;
+        let fired = on && !self.was;
+        self.was = on;
         fired
     }
 }
@@ -202,7 +286,22 @@ mod tests {
     fn built_in_profiles_parse() {
         let all = Profile::built_in();
         let ids: Vec<&str> = all.iter().map(|p| p.id.as_str()).collect();
-        assert_eq!(ids, ["yellow", "red", "blue"]);
+        assert_eq!(
+            ids,
+            [
+                "yellow",
+                "red",
+                "blue",
+                "gold",
+                "silver",
+                "crystal",
+                "ruby",
+                "sapphire",
+                "emerald",
+                "firered",
+                "leafgreen"
+            ]
+        );
         // No two profiles may claim the same game.
         let mut hashes: Vec<&String> = all.iter().flat_map(|p| &p.sha1).collect();
         let mut titles: Vec<&String> = all.iter().filter_map(|p| p.header_title.as_ref()).collect();
@@ -236,6 +335,31 @@ mod tests {
     }
 
     #[test]
+    fn crystal_trigger_needs_the_house_pc_menu_in_the_bedroom() {
+        let p = Profile::built_in()
+            .into_iter()
+            .find(|p| p.id == "crystal")
+            .unwrap();
+        let mut mem: HashMap<u32, u8> = HashMap::from([
+            (0xDCB5, 24),
+            (0xDCB6, 7),
+            (0xCF76, 1),
+            (0xCF86, 0x3E),
+            (0xCF87, 0x57),
+        ]);
+        let holds = |m: &HashMap<u32, u8>| p.pc_on.holds(&|a| m.get(&a).copied());
+        assert!(holds(&mem));
+        mem.insert(0xCF86, 0x00);
+        assert!(!holds(&mem), "another menu is open");
+        mem.insert(0xCF86, 0x3E);
+        mem.insert(0xCF76, 0);
+        assert!(!holds(&mem), "the same menu reached from a shop PC");
+        mem.insert(0xCF76, 1);
+        mem.insert(0xDCB6, 3);
+        assert!(!holds(&mem), "another room");
+    }
+
+    #[test]
     fn watcher_fires_once_per_rising_edge() {
         let mut w = Watcher::default();
         let seen: Vec<bool> = [false, true, true, false, true]
@@ -255,5 +379,73 @@ mod tests {
             all = [ { addr = 1 } ]
         "#;
         assert!(Profile::parse(bad).is_err());
+    }
+
+    #[test]
+    fn a_flickering_pc_counts_only_once_it_stays_on() {
+        let mut watcher = Watcher::new(20);
+        let mut fired = Vec::new();
+        // On for six frames, off for six, three times over, then on for good.
+        let flicker = (0..36)
+            .map(|f| (f / 6) % 2 == 0)
+            .chain((36..120).map(|_| true));
+        for (frame, on) in flicker.enumerate() {
+            if watcher.update(on) {
+                fired.push(frame);
+            }
+        }
+        assert_eq!(fired, [56], "once, twenty frames after it stayed on");
+    }
+
+    #[test]
+    fn either_bedroom_of_the_third_generation_can_hold_the_pc() {
+        let p = Profile::built_in()
+            .into_iter()
+            .find(|p| p.id == "emerald")
+            .unwrap();
+        let holds = |m: &HashMap<u32, u8>| p.pc_on.holds(&|a| m.get(&a).copied());
+        // Brendan's room with the PC off: picture 0x25A, solid.
+        let mut mem = HashMap::from([
+            (0x0203732A, 55),
+            (0x020324A6, 0x5A),
+            (0x020324A7, 0x06),
+            (0x020324B6, 0x15),
+            (0x020324B7, 0x06),
+        ]);
+        assert!(!holds(&mem));
+        // Switched on: picture 0x27F, solid.
+        mem.insert(0x020324A6, 0x7F);
+        mem.insert(0x020324A7, 0x0E);
+        assert!(holds(&mem));
+        // The same square in another room means nothing.
+        mem.insert(0x0203732A, 56);
+        assert!(!holds(&mem));
+        // May's room has its PC on the other side.
+        mem.insert(0x0203732A, 57);
+        assert!(!holds(&mem));
+        mem.insert(0x020324B6, 0x7E);
+        mem.insert(0x020324B7, 0x3E);
+        assert!(holds(&mem), "height bits of the square do not matter");
+    }
+
+    #[test]
+    fn leftovers_of_a_naming_screen_do_not_count_as_one() {
+        for id in ["red", "blue", "yellow"] {
+            let p = Profile::built_in()
+                .into_iter()
+                .find(|p| p.id == id)
+                .unwrap();
+            let typing = p.typing.unwrap();
+            let flags = if id == "yellow" { 0xD72F } else { 0xD730 };
+            // What a real game was seen to hold while "turned on the PC!"
+            // prints: menu values left by the naming screen, and the
+            // no-delay flag that any printing text sets.
+            let mut mem: HashMap<u32, u8> =
+                HashMap::from([(0xCC28, 7), (0xCC29, 0xFF), (0xCC24, 3), (flags, 0x40)]);
+            assert!(!typing.is_active(&|a| mem.get(&a).copied()), "{id}");
+            // With the letter grid on screen it is the naming screen.
+            mem.extend([(0xC480, 0x9A), (0xC482, 0x9B), (0xC4B6, 0xF0)]);
+            assert!(typing.is_active(&|a| mem.get(&a).copied()), "{id}");
+        }
     }
 }

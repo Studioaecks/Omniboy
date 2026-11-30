@@ -1,0 +1,42 @@
+# Omniboy game profile. See yellow.toml for what each part means.
+# Addresses come from the public symbol files of the pret/pokeemerald
+# disassembly project. They are the same for every English revision.
+
+id = "emerald"
+label = "Emerald Version"
+platform = "gba"
+sha1 = [
+  "f3ae088181bf583e55daf962a92bb46f4f1d07b7",
+]
+# Title and game code from the cartridge header. The code ends in "E" for
+# the English game. Other languages keep their memory elsewhere.
+header_title = "POKEMON EMERBPEE"
+
+[pc_on]
+# The game shows a switched-on PC by changing one square of its map. The
+# first condition of each group names the room. The other two say that the
+# square where the PC stands shows the "PC on" picture.
+# The screen flickers for half a second while it switches on, so the
+# conditions must hold for this many frames before they count.
+settle = 20
+# The PC counts as on while the "booted up the PC" message still shows.
+# When the player picks the game's own storage, this button is held while
+# the message prints and then pressed once more to close it.
+storage_tap = "a"
+any_of = [
+  [ # A boy's room, in Brendan's house
+    { addr = 0x0203732A, eq = 55 },                # gMapHeader.mapLayoutId, low byte
+    { addr = 0x020324A6, eq = 0x7F },              # the map square of the PC, low byte
+    { addr = 0x020324A7, mask = 0x0F, eq = 0x0E }, # high byte: picture 0x27F, solid
+  ],
+  [ # A girl's room, in May's house
+    { addr = 0x0203732A, eq = 57 },
+    { addr = 0x020324B6, eq = 0x7E },
+    { addr = 0x020324B7, mask = 0x0F, eq = 0x0E }, # picture 0x27E, solid
+  ],
+]
+
+[on_return]
+# B closes the "booted up the PC" message and then the PC menu.
+hold = "b"
+max_frames = 900

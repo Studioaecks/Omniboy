@@ -83,11 +83,14 @@ fn gb_header_checksum_ok(data: &[u8]) -> bool {
     data.get(0x14D) == Some(&sum)
 }
 
+/// Game Boy Advance header: a 12-character title at 0xA0 and a 4-character
+/// game code right after it. The two are joined, so a profile can name one
+/// exact game and language, for example "POKEMON EMERBPEE".
 fn gba_title(data: &[u8]) -> Option<String> {
-    let raw = data.get(0xA0..0xAC)?;
+    let raw = data.get(0xA0..0xB0)?;
     let text: String = raw
         .iter()
-        .take_while(|&&b| b != 0)
+        .filter(|&&b| b != 0 && b < 0x80)
         .map(|&b| b as char)
         .collect();
     (!text.is_empty()).then_some(text)
@@ -109,7 +112,13 @@ pub fn find_profile<'a>(info: &RomInfo, profiles: &'a [Profile]) -> Option<(&'a 
     let title = info.title.as_deref()?;
     profiles
         .iter()
-        .find(|p| p.header_title.as_deref() == Some(title))
+        .find(|p| {
+            // Newer cartridges put a four-letter maker code right after
+            // the title, so the profile's title only has to be the start.
+            p.header_title
+                .as_deref()
+                .is_some_and(|t| title.starts_with(t))
+        })
         .map(|p| (p, Match::TitleOnly))
 }
 
@@ -148,9 +157,33 @@ mod tests {
     }
 
     #[test]
+    fn title_followed_by_a_maker_code_still_matches() {
+        let profiles = Profile::built_in();
+        let info = identify(&fake_gb("POKEMON_GLDAAUE"), Some(Path::new("x.gbc")));
+        let (p, m) = find_profile(&info, &profiles).unwrap();
+        assert_eq!((p.id.as_str(), m), ("gold", Match::TitleOnly));
+    }
+
+    #[test]
     fn unrelated_game_has_no_profile() {
         let profiles = Profile::built_in();
         let info = identify(&fake_gb("HOMEBREW"), Some(Path::new("x.gb")));
         assert!(find_profile(&info, &profiles).is_none());
+    }
+
+    #[test]
+    fn advance_games_are_matched_by_title_and_game_code() {
+        let mut rom = vec![0u8; 0x200];
+        rom[3] = 0xEA;
+        rom[0xA0..0xB0].copy_from_slice(b"POKEMON EMERBPEE");
+        rom[0xB2] = 0x96;
+        let profiles = Profile::built_in();
+        let info = identify(&rom, None);
+        assert_eq!(info.platform, Platform::GameBoyAdvance);
+        let (p, how) = find_profile(&info, &profiles).unwrap();
+        assert_eq!((p.id.as_str(), how), ("emerald", Match::TitleOnly));
+        // The German game keeps its memory elsewhere, so it gets no profile.
+        rom[0xA0..0xB0].copy_from_slice(b"POKEMON EMERBPED");
+        assert!(find_profile(&identify(&rom, None), &profiles).is_none());
     }
 }

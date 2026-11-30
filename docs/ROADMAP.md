@@ -26,15 +26,30 @@ Two rules hold for every version:
 - [x] Red and Blue profiles.
 - [x] Windows: one account can sign in to the game in place of a desktop,
       with a way back.
+- [x] The bedroom PC asks "Computer or item storage", so the game's own
+      storage stays reachable.
 
 ## v1.0: the game is the way in
 
-- Profiles for the other Game Boy, Color and Advance generations.
+- [x] Gold, Silver and Crystal profiles (not yet run with a real game).
+- [x] Type names on the real keyboard in Gold, Silver and Crystal (not yet
+      run with a real game).
+- [x] Release workflow: a version tag publishes packages for three systems.
+- [x] The clock of Gold, Silver and Crystal keeps running between sessions.
+- [x] A game list on the start screen, fed by a `games` folder, and
+      "Change game" in the menu. Nothing has to be dragged in, which matters
+      when the game is the desktop.
+- [x] `--restore-desktop` to undo "Start in the game" from outside.
+- [x] Ruby, Sapphire, Emerald, FireRed and LeafGreen profiles (not yet run
+      with a real game).
+- Typing names in the Advance games.
+- Profiles for other languages of every supported game.
 - A guided setup that creates a dedicated Omniboy account whose "desktop" is
   the game, with a recovery key combination and a one-step uninstall.
 - Linux: Omniboy as its own login session.
 - Reading a cartridge directly through a USB cartridge reader.
-- Releases for Windows, Linux and macOS.
+- The first public release, for Windows, Linux and macOS. Nothing is
+  published before v1.0.
 
 ## v2.0: the home room
 
@@ -104,6 +119,22 @@ Two rules hold for every version:
 - One drive that boots almost any PC into a working machine with games,
   tools, a library, an assistant and a way to talk to other machines, with
   no internet and no subscriptions.
+- **Any game you own.** Omniboy grows past one series: import the games
+  you already own, including a PC store library such as Steam, and start
+  them from the home room. Store-bought PC games keep their own launcher and
+  copy protection, so they run through that store's client on the Omniboy
+  drive (on Linux, through its compatibility layer) rather than as loose
+  copies.
+- **A drive with any game.** Build an Omniboy drive that carries a chosen
+  game ready to play: a store library folder on the drive for PC games, or
+  your own cartridge dump for console games.
+- **Any screen.** Play on whatever display is nearby. A screen that takes
+  video (HDMI, USB-C display input) shows the game directly from the
+  computer running the Omniboy drive. A screen that only has a media USB
+  port, such as most car stereos, cannot run or show a PC game by itself:
+  the route there is streaming to it from a small computer, which works on
+  Android-based units and on units with a video input. A game like GTA V
+  still needs a computer strong enough to run it somewhere in the chain.
 - **The workshop.** Select any object in any game (the bed in your room, a
   tree, a creature in the overworld, a character) and open it: save it,
   change how it looks or behaves, and keep several versions to switch
