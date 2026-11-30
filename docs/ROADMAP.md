@@ -48,7 +48,8 @@ Two rules hold for every version:
 - [x] Windows: a guided setup that creates a dedicated Omniboy account whose
       "desktop" is the game, with a way out on Ctrl+Shift+Delete and a
       one-step removal (the scripts run in CI; not yet tried by a person).
-- Linux: Omniboy as its own login session.
+- [x] Linux: Omniboy as its own login session, with an installer and
+      uninstaller of one file (not yet tried behind a real login screen).
 - Reading a cartridge directly through a USB cartridge reader.
 - The first public release, for Windows, Linux and macOS. Nothing is
   published before v1.0.
