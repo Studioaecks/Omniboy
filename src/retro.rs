@@ -58,6 +58,7 @@ const DEVICE_JOYPAD: c_uint = 1;
 const JOYPAD_MASK: c_uint = 256;
 
 const MEMORY_SAVE_RAM: c_uint = 0;
+const MEMORY_RTC: c_uint = 1;
 const MEMORY_SYSTEM_RAM: c_uint = 2;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -480,16 +481,30 @@ impl Core {
         self.memory(MEMORY_SYSTEM_RAM)
     }
 
-    /// The cartridge's battery save.
-    pub fn save_ram(&self) -> &[u8] {
-        self.memory(MEMORY_SAVE_RAM)
+    /// The cartridge's battery save. A cartridge with a clock has the
+    /// clock's state added at the end, the way mGBA's own save files do.
+    pub fn save_ram(&self) -> Vec<u8> {
+        let mut save = self.memory(MEMORY_SAVE_RAM).to_vec();
+        if !save.is_empty() {
+            save.extend_from_slice(self.memory(MEMORY_RTC));
+        }
+        save
     }
 
-    /// Puts an existing save into the cartridge. Call before the first frame.
+    /// Puts an existing save into the cartridge, and the clock's state if
+    /// the save carries one. Call before the first frame.
     pub fn load_save_ram(&mut self, save: &[u8]) {
         let ram = self.memory_mut(MEMORY_SAVE_RAM);
         let n = ram.len().min(save.len());
         ram[..n].copy_from_slice(&save[..n]);
+        let rest = &save[n..];
+        let clock = self.memory_mut(MEMORY_RTC);
+        // Older files leave out the clock's last four bytes. A block of
+        // nothing but 0xFF is a clock the core never wrote.
+        if !clock.is_empty() && rest.len() + 4 >= clock.len() && rest.iter().any(|&b| b != 0xFF) {
+            let n = clock.len().min(rest.len());
+            clock[..n].copy_from_slice(&rest[..n]);
+        }
     }
 
     /// Reads one byte of the console's memory by the address the game

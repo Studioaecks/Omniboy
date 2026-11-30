@@ -244,10 +244,9 @@ impl Session {
     /// the old, so a crash or power cut cannot leave half a save.
     fn save(&mut self) {
         let now = self.core.save_ram();
-        if now.is_empty() || now == self.saved.as_slice() {
+        if now.is_empty() || now == self.saved {
             return;
         }
-        let now = now.to_vec();
         let tmp = self.save_path.with_extension("sav.tmp");
         let written = std::fs::write(&tmp, &now).and_then(|_| {
             if self.save_path.exists() {

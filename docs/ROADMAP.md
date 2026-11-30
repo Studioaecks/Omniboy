@@ -35,6 +35,7 @@ Two rules hold for every version:
 - [x] Type names on the real keyboard in Gold, Silver and Crystal (not yet
       run with a real game).
 - [x] Release workflow: a version tag publishes packages for three systems.
+- [x] The clock of Gold, Silver and Crystal keeps running between sessions.
 - [x] Ruby, Sapphire, Emerald, FireRed and LeafGreen profiles (not yet run
       with a real game).
 - Typing names in the Advance games.

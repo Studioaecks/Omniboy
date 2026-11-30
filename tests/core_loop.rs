@@ -179,3 +179,83 @@ fn advance_memory_is_read_at_its_own_addresses() {
     assert!(core.write(0x0203_1FBC, 0x8F));
     assert!(!profile.pc_on.holds(&|a| core.read(a)));
 }
+
+/// A Game Boy program on a cartridge with a clock: read the clock's minute
+/// and store it at 0xC000, then idle.
+fn tiny_clock_game() -> Vec<u8> {
+    let mut rom = vec![0u8; 0x8000];
+    rom[0x100..0x104].copy_from_slice(&[0x00, 0xC3, 0x50, 0x01]);
+    rom[0x104..0x108].copy_from_slice(&[0xCE, 0xED, 0x66, 0x66]);
+    rom[0x134..0x13B].copy_from_slice(b"OMNIBOY");
+    rom[0x147] = 0x10; // memory, battery and clock
+    rom[0x149] = 0x03; // 32 KB of save memory
+    let program: &[u8] = &[
+        0xF3, //             di
+        0x3E, 0x0A, //       ld a, 0x0A
+        0xEA, 0x00, 0x00, // ld [0x0000], a  ; open the cartridge memory
+        0x3E, 0x09, //       ld a, 0x09
+        0xEA, 0x00, 0x40, // ld [0x4000], a  ; pick the clock's minute
+        0xAF, //             xor a
+        0xEA, 0x00, 0x60, // ld [0x6000], a
+        0x3C, //             inc a
+        0xEA, 0x00, 0x60, // ld [0x6000], a  ; latch the clock
+        0xFA, 0x00, 0xA0, // ld a, [0xA000]
+        0xEA, 0x00, 0xC0, // ld [0xC000], a
+        0x18, 0xFE, //       jr -2
+    ];
+    rom[0x150..0x150 + program.len()].copy_from_slice(program);
+    let sum = rom[0x134..0x14D]
+        .iter()
+        .fold(0u8, |x, &b| x.wrapping_sub(b).wrapping_sub(1));
+    rom[0x14D] = sum;
+    rom
+}
+
+#[test]
+fn the_cartridge_clock_travels_with_the_save() {
+    let _turn = ONE_CORE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(core_path) = std::env::var_os("OMNIBOY_TEST_CORE").map(PathBuf::from) else {
+        eprintln!("OMNIBOY_TEST_CORE is not set, skipping");
+        return;
+    };
+    let dir = std::env::temp_dir();
+    let start = || {
+        Core::start(
+            &core_path,
+            tiny_clock_game(),
+            &dir.join("omniboy-clock.gb"),
+            &dir,
+        )
+        .unwrap()
+    };
+    let core = start();
+    let empty = core.save_ram();
+    assert_eq!(empty.len(), 0x8000 + 48, "save memory plus the clock");
+    drop(core);
+
+    // A save whose clock says 42 minutes, last looked at just now.
+    let mut save = empty;
+    save[100] = 0x5A;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let clock = &mut save[0x8000..];
+    clock.fill(0);
+    clock[4..8].copy_from_slice(&42u32.to_le_bytes()); // minute
+    clock[24..28].copy_from_slice(&42u32.to_le_bytes()); // latched minute
+    clock[40..48].copy_from_slice(&now.to_le_bytes());
+    let mut core = start();
+    core.load_save_ram(&save);
+    for _ in 0..10 {
+        core.run_frame();
+    }
+    assert_eq!(
+        core.read(0xC000),
+        Some(42),
+        "the game reads the saved minute"
+    );
+    let after = core.save_ram();
+    assert_eq!(after.len(), save.len());
+    assert_eq!(after[100], 0x5A);
+}
