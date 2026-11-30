@@ -60,15 +60,47 @@ pub fn session_in_front() -> bool {
 
 #[cfg(target_os = "linux")]
 pub fn go_to_login() -> io::Result<()> {
-    // LightDM can show its greeter while keeping this session. Other
-    // display managers get a plain session lock.
-    let tried = [
-        ("dm-tool", &["switch-to-greeter"][..]),
-        ("loginctl", &["lock-session"][..]),
+    // Each display manager has its own way to show the login screen while
+    // this session stays alive. They are tried in turn: LightDM's tool, the
+    // shared display manager interface (LightDM, SDDM), GDM's own call, and
+    // last a plain session lock.
+    let seat = std::env::var("XDG_SEAT_PATH")
+        .unwrap_or_else(|_| "/org/freedesktop/DisplayManager/Seat0".into());
+    let tried: [(&str, &[&str]); 4] = [
+        ("dm-tool", &["switch-to-greeter"]),
+        (
+            "dbus-send",
+            &[
+                "--system",
+                "--print-reply",
+                "--dest=org.freedesktop.DisplayManager",
+                &seat,
+                "org.freedesktop.DisplayManager.Seat.SwitchToGreeter",
+            ],
+        ),
+        (
+            "gdbus",
+            &[
+                "call",
+                "--system",
+                "--dest",
+                "org.gnome.DisplayManager",
+                "--object-path",
+                "/org/gnome/DisplayManager/LocalDisplayFactory",
+                "--method",
+                "org.gnome.DisplayManager.LocalDisplayFactory.CreateTransientDisplay",
+            ],
+        ),
+        ("loginctl", &["lock-session"]),
     ];
     let mut last = io::Error::other("no way to reach the login screen was found");
     for (program, args) in tried {
-        match Command::new(program).args(args).status() {
+        let ran = Command::new(program)
+            .args(args)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        match ran {
             Ok(s) if s.success() => return Ok(()),
             Ok(s) => last = io::Error::other(format!("{program} exited with {s}")),
             Err(e) => last = e,
@@ -232,7 +264,15 @@ pub mod account {
         Err(io::Error::other("not available on this system yet"))
     }
 
-    #[cfg(not(windows))]
+    /// On Linux the account's "desktop" is a login session that lasts as
+    /// long as Omniboy runs, so signing out is simply Omniboy closing. The
+    /// caller quits after this returns.
+    #[cfg(target_os = "linux")]
+    pub fn sign_out() -> io::Result<()> {
+        Ok(())
+    }
+
+    #[cfg(not(any(windows, target_os = "linux")))]
     pub fn sign_out() -> io::Result<()> {
         Err(io::Error::other("not available on this system yet"))
     }

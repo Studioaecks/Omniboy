@@ -120,6 +120,30 @@ If Omniboy itself still starts, running it once as
 Then sign out and in. Messages from Omniboy are written to
 `omniboy-data/omniboy.log`.
 
+### Making the game the way into the computer (Linux)
+
+On Linux, Omniboy can be a session of its own on the login screen, next to
+the desktop the computer already has. Unpack Omniboy somewhere permanent
+that every account can read, for example `/opt/omniboy`, put your games in
+its `games` folder, then run:
+
+```
+sudo sh /opt/omniboy/linux/install-session.sh
+```
+
+On the login screen, pick the account, choose the **Omniboy** session (often
+behind a small gear near the password box) and sign in. The computer opens
+straight into the game. Switching on the PC in the game and choosing
+Computer shows the login screen again, where you sign in to a normal
+desktop. **Save and sign out** in the Omniboy menu ends the session.
+
+The installer writes one file, `/usr/share/xsessions/omniboy.desktop`.
+`sudo sh /opt/omniboy/linux/uninstall-session.sh` removes it, and that is
+the whole uninstall. Use an account made for Omniboy. This has been tried on
+a bare display server but not yet behind a real login screen, and how well
+"show the login screen" works depends on the display manager (LightDM and
+SDDM are the best supported).
+
 ### Computer or item storage
 
 When the bedroom PC is switched on, Omniboy asks where it should lead.
