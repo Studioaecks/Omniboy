@@ -1,0 +1,103 @@
+# Roadmap
+
+Omniboy grows from "a game in front of your desktop" into "a small system
+on a drive that turns almost any computer into yours". Near versions are
+concrete. Far versions are a direction, not a promise.
+
+Two rules hold for every version:
+
+- **Bring your own.** Games, artwork packs and AI models are supplied by the
+  person using Omniboy. The project ships none of them.
+- **Your devices only.** Omniboy runs on hardware you own and can already
+  start software on. It does not bypass locks or take over anyone else's
+  device, and every change it makes to a computer can be undone.
+
+## v0.1: the bedroom PC loop
+
+- [x] Host an emulator core (mGBA) with picture, sound, keyboard and saves.
+- [x] Recognise a game file by SHA-1 and header.
+- [x] Yellow Version profile: detect the bedroom PC being switched on.
+- [x] Hand the screen to the desktop or the login screen and take it back.
+- [x] Menu with save and quit, and power off.
+- [x] First run on Windows: the bedroom PC loop works.
+- [x] Keyboard layout that leaves the letters free, WASD, mouse control.
+- [x] Type names on the real keyboard.
+- [ ] Controller support.
+
+## v1.0: the game is the way in
+
+- Profiles for the other Game Boy, Color and Advance generations.
+- A guided setup that creates a dedicated Omniboy account whose "desktop" is
+  the game, with a recovery key combination and a one-step uninstall.
+- Linux: Omniboy as its own login session.
+- Reading a cartridge directly through a USB cartridge reader.
+- Releases for Windows, Linux and macOS.
+
+## v2.0: the home room
+
+- A hub room of Omniboy's own design: pick an imported game, the desktop, or
+  a streaming or web app.
+- A second core for dual-screen handhelds.
+
+## v3.0: Omniboy on a drive
+
+- A bootable drive: a minimal Linux system whose only interface is Omniboy.
+  Plug it into a PC, boot from it, and the computer's installed system stays
+  asleep and untouched.
+- **The pantry.** The drive keeps the installers of every app it has seen,
+  so they can be installed again later with no internet. Online, it updates
+  them. It always keeps exactly one previous version of each app and rolls
+  back by itself when an update fails to start.
+- A bigger drive means more capability: an external hard drive can carry
+  large games and run them in place on machines with no free storage.
+- Controllers, mice and keyboards work through the drivers in the image:
+  ordinary Bluetooth adapters, 2.4 GHz receivers, and Xbox controllers over
+  Bluetooth or the Xbox wireless adapter. Nothing is installed on the
+  accessories themselves.
+- Low power use, a tiled minimal interface, signed automatic updates.
+- Honest limit: most televisions cannot boot from USB. The route to a TV is
+  a small computer on its HDMI port (a stick PC, a mini PC, a Raspberry Pi)
+  started from the Omniboy drive.
+
+## v4.0: packs
+
+- Optional packs dropped into a `packs` folder change how Omniboy looks: a
+  pixel-art icon pack fills the interface with sprites, and a creature
+  sprite set you already have unlocks a complete-collection theme.
+- Packs are data only. Nothing in a pack is ever run. Each pack keeps its
+  own licence, and none are distributed with Omniboy.
+
+## v5.0: bring your own AI
+
+- A local language model from a folder on the drive, no internet needed.
+- It lives where it belongs in the fiction: on the bedroom PC. It answers
+  questions, helps set up the machine, and explains what went wrong.
+
+## v6.0: messages without the internet
+
+- Omniboy devices that can reach each other (same Wi-Fi, a cable, a hotspot)
+  find each other and exchange end-to-end encrypted messages.
+- Messages wait on a device until the recipient is reachable.
+
+## v7.0: the drive is the network
+
+- A drive carried between two places moves everything that is waiting:
+  messages, app updates for the pantry, and knowledge packs such as offline
+  encyclopedias and manuals.
+
+## v8.0: shared memory
+
+- Local-first shared notes, maps and notice boards that merge when devices
+  meet, with no server.
+- The local AI can search what the community has written down.
+
+## v9.0: long range
+
+- Text over low-power long-range radio (LoRa) between places that have no
+  other link.
+
+## v10.0: the rebuild kit
+
+- One drive that boots almost any PC into a working machine with games,
+  tools, a library, an assistant and a way to talk to other machines, with
+  no internet and no subscriptions.

@@ -1,0 +1,96 @@
+//! End-to-end check of the host and the trigger against a real core.
+//!
+//! The game used here is built by the test itself: a few dozen bytes of
+//! original machine code that write the two memory values the Yellow
+//! profile looks for. No commercial game is involved.
+//!
+//! The test needs an mGBA libretro core. Point OMNIBOY_TEST_CORE at one to
+//! run it; without that variable the test passes without doing anything.
+
+use omniboy::profile::{Profile, Watcher};
+use omniboy::retro::Core;
+use std::path::PathBuf;
+
+/// A 32 KB Game Boy program: wait about 30 frames, then store 0x26 at
+/// 0xD35D and set bit 5 at 0xCD60, then idle forever.
+fn tiny_game() -> Vec<u8> {
+    let mut rom = vec![0u8; 0x8000];
+    // Entry point: nop, jp 0x0150.
+    rom[0x100..0x104].copy_from_slice(&[0x00, 0xC3, 0x50, 0x01]);
+    // The first four bytes of the header's logo field, which is how the
+    // core tells a Game Boy program from other files.
+    rom[0x104..0x108].copy_from_slice(&[0xCE, 0xED, 0x66, 0x66]);
+    rom[0x134..0x13B].copy_from_slice(b"OMNIBOY");
+    let program: &[u8] = &[
+        0xF3, //             di
+        0x06, 0x1E, //       ld b, 30
+        // wait_frame:
+        0xF0, 0x44, //       ldh a, [0x44]   ; current scanline
+        0xFE, 0x90, //       cp 144
+        0x20, 0xFA, //       jr nz, -6       ; until scanline 144
+        // leave_line:
+        0xF0, 0x44, //       ldh a, [0x44]
+        0xFE, 0x90, //       cp 144
+        0x28, 0xFA, //       jr z, -6        ; until it has passed
+        0x05, //             dec b
+        0x20, 0xF1, //       jr nz, wait_frame
+        0x3E, 0x26, //       ld a, 0x26
+        0xEA, 0x5D, 0xD3, // ld [0xD35D], a
+        0x3E, 0x20, //       ld a, 0x20
+        0xEA, 0x60, 0xCD, // ld [0xCD60], a
+        0x18, 0xFE, //       jr -2
+    ];
+    rom[0x150..0x150 + program.len()].copy_from_slice(program);
+    let sum = rom[0x134..0x14D]
+        .iter()
+        .fold(0u8, |x, &b| x.wrapping_sub(b).wrapping_sub(1));
+    rom[0x14D] = sum;
+    rom
+}
+
+#[test]
+fn bedroom_pc_trigger_fires_once_in_a_real_core() {
+    let Some(core_path) = std::env::var_os("OMNIBOY_TEST_CORE").map(PathBuf::from) else {
+        eprintln!("OMNIBOY_TEST_CORE is not set, skipping");
+        return;
+    };
+    let profile = Profile::built_in()
+        .into_iter()
+        .find(|p| p.id == "yellow")
+        .unwrap();
+    let dir = std::env::temp_dir();
+    let mut core =
+        Core::start(&core_path, tiny_game(), &dir.join("omniboy-test.gb"), &dir).unwrap();
+    assert!(core.fps > 50.0 && core.fps < 70.0, "fps {}", core.fps);
+
+    let mut watcher = Watcher::default();
+    let mut fired_at = Vec::new();
+    for frame in 0..120 {
+        core.run_frame();
+        let holds = profile.pc_on.holds(&|a| core.read(a));
+        if watcher.update(holds) {
+            fired_at.push(frame);
+        }
+    }
+    assert_eq!(fired_at.len(), 1, "fired at frames {fired_at:?}");
+    assert!(
+        fired_at[0] >= 20,
+        "fired too early, at frame {}",
+        fired_at[0]
+    );
+    core.with_frame(|pixels, w, h| {
+        assert_eq!((w, h), (160, 144));
+        assert_eq!(pixels.len(), w * h);
+    });
+    assert!(
+        !core.take_audio().is_empty(),
+        "the core produced no sound samples"
+    );
+
+    // Working memory can be written, the cartridge cannot.
+    assert!(core.write(0xCD60, 0x00));
+    assert_eq!(core.read(0xCD60), Some(0x00));
+    let entry = core.read(0x0101);
+    assert!(!core.write(0x0101, 0x55), "the game cartridge is read-only");
+    assert_eq!(core.read(0x0101), entry);
+}

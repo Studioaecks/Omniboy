@@ -1,0 +1,113 @@
+# Omniboy
+
+**Your game is the front door to your computer.**
+
+Omniboy starts a game you own instead of a desktop. You play as usual. When
+your character switches on the PC in their bedroom, the game steps aside and
+the real computer appears. When you are done, you leave the computer and
+land back in the game on the same frame.
+
+The first supported game is the Yellow Version of the first-generation
+monster-collecting games for Game Boy. More games follow by adding small
+profile files, see [profiles](profiles).
+
+> Status: milestone 1, early. The loop works end to end with a real
+> emulator core in automated tests, and the bedroom PC loop has been
+> confirmed on Windows with a real cartridge dump.
+
+## Bring your own game
+
+Omniboy ships with **no games, no game artwork, no sounds and no console
+firmware**, and none may be added to this repository. You supply a game file
+that you dumped from a cartridge you own.
+
+A cartridge reader plugs into USB and copies your cartridge (and its save)
+to a file:
+
+| Reader | Cartridges | Notes |
+| --- | --- | --- |
+| Epilogue GB Operator | Game Boy, Color, Advance | The easiest to use. Its app also backs up and restores saves. |
+| insideGadgets GBxCart RW | Game Boy, Color, Advance | Cheaper. Works with the open-source FlashGBX program. |
+
+Omniboy is an independent project. It is not affiliated with, endorsed by or
+sponsored by Nintendo, Game Freak, Creatures or The Pokémon Company. Game
+names are used only to say which cartridges Omniboy is compatible with.
+
+## Running it
+
+1. Get Omniboy from the [releases page](../../releases) and unpack it
+   anywhere, including a USB drive.
+2. Make sure the `cores` folder beside the program holds the mGBA core
+   (`mgba_libretro.dll` on Windows, `.so` on Linux, `.dylib` on macOS).
+   Release packages include it. If you build Omniboy yourself, get the core
+   from the libretro project or build it from the mGBA source.
+3. Start Omniboy and drop your game file onto its window. It remembers the
+   game for next time.
+
+Everything Omniboy writes (settings, saves) goes in an `omniboy-data` folder
+beside the program. If a save file sits next to your game file, Omniboy
+copies it in on first start and never changes your original.
+
+| Input | Does |
+| --- | --- |
+| Arrow keys or W A S D | Move |
+| Enter / Backspace | A (accept) / B (back) |
+| Left Shift / Right Shift | Select / Start |
+| Esc | Omniboy menu: back to game, save and quit, power off |
+| F11 | Fullscreen on or off |
+| Left click / right click | A / B |
+| Hold left button and drag | Move in the direction you drag |
+
+**Typing names.** When the game asks for a name, type it on the keyboard and
+press Enter. Backspace deletes. The game's own letter grid still works with
+the arrow keys and Enter. Letter keys and Shift go back to being game
+buttons when the naming screen closes.
+
+### What "switching on the PC" does
+
+| Mode | Behaviour | Use it when |
+| --- | --- | --- |
+| `desktop` (default) | Omniboy steps aside and your desktop appears. Pick Omniboy again from the taskbar to return to the game. | You run Omniboy inside your normal account. |
+| `login` | The computer goes to its login screen. Sign in to your own account and use the computer. Signing out or switching back returns to the game. | The computer has a dedicated Omniboy account that starts Omniboy instead of a desktop. |
+
+Choose with `--handoff login`, or `handoff = "login"` in
+`omniboy-data/config.toml`. Run `omniboy --help` for all options.
+
+## Building
+
+```
+cargo build --release
+cargo test
+```
+
+Linux needs the ALSA development package for sound
+(`libasound2-dev` on Debian and Ubuntu). To build without sound:
+`cargo build --release --no-default-features`.
+
+One test runs a real emulator core. It builds its own tiny test game from a
+few bytes of original code, so no commercial game is needed. Point it at a
+core to run it:
+
+```
+OMNIBOY_TEST_CORE=/path/to/mgba_libretro.so cargo test
+```
+
+## How it works
+
+| Part | File | Job |
+| --- | --- | --- |
+| Core host | `src/retro.rs` | Loads an emulator core through the libretro interface and gives it a screen, sound, buttons and a save file. |
+| Game library | `src/library.rs` | Recognises the game file by SHA-1 and by its header. |
+| Game profiles | `src/profile.rs`, `profiles/` | Per game: which memory values mean "the bedroom PC is on". Data only. |
+| Handoff | `src/handoff.rs` | Gives the screen to the real system and notices when the player is back. |
+| Typing | `src/typing.rs` | Enters names typed on the real keyboard into the game's naming screen. |
+| Program | `src/main.rs`, `src/ui.rs`, `src/audio.rs` | Window, timing, input, menu, sound. |
+
+Where this is going: [docs/ROADMAP.md](docs/ROADMAP.md).
+
+## Licence
+
+Omniboy's own code is licensed under either the [MIT licence](LICENSE-MIT)
+or the [Apache Licence 2.0](LICENSE-APACHE), at your choice. The mGBA core
+that release packages include is a separate work under the Mozilla Public
+Licence 2.0.

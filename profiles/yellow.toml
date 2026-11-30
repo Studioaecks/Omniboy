@@ -1,0 +1,64 @@
+# Omniboy game profile.
+#
+# A profile tells Omniboy how to recognise one game and where in the game's
+# working memory to look for "the player switched on the PC in their room".
+# It holds addresses and numbers only. It contains no game code and no game
+# assets. Addresses come from the public symbol files of the pret/pokeyellow
+# disassembly project.
+
+id = "yellow"
+label = "Yellow Version"
+platform = "gb"
+
+# SHA-1 of a clean dump of the supported cartridge revision.
+sha1 = ["cc7d03262ebfaf2f06772c1a480c7d9d5f4a38e1"]
+
+# Fallback when the hash is unknown (another revision, or a patched game):
+# the title stored in the cartridge header.
+header_title = "POKEMON YELLOW"
+
+[pc_on]
+# Every condition must hold. The trigger fires once, on the frame they all
+# become true.
+all = [
+  { addr = 0xD35D, eq = 0x26 },  # wCurMap == REDS_HOUSE_2F
+  { addr = 0xCD60, bit = 5 },    # wMiscFlags: the player's PC menu is open
+]
+
+[on_return]
+# When the player comes back from the real computer, hold this button until
+# the trigger conditions are false again. That closes the in-game PC menu.
+hold = "b"
+max_frames = 600
+
+# The naming screen, so names can be typed on the real keyboard.
+[typing]
+active = [
+  { addr = 0xCC28, eq = 7 },     # wMaxMenuItem: the letter grid has 7 rows
+  { addr = 0xCC29, eq = 0xFF },  # wMenuWatchedKeys: the grid watches every button
+  { addr = 0xCC24, eq = 3 },     # wTopMenuItemY: the grid starts on screen row 3
+  { addr = 0xD72F, bit = 6 },    # wStatusFlags5: set while the naming screen is open
+]
+buffer = 0xCF4A      # wStringBuffer
+length = 0xCEE9      # wNamingScreenNameLength
+terminator = 0x50
+redraw = "b"
+submit = "start"
+max_len = 10
+short_len = 7        # player and rival names
+short_when = [ { addr = 0xD07C, lt = 2 } ]  # wNamingScreenType below NAME_MON_SCREEN
+upper = 0x80
+lower = 0xA0
+
+[typing.extra]
+" " = 0x7F
+"(" = 0x9A
+")" = 0x9B
+":" = 0x9C
+";" = 0x9D
+"-" = 0xE3
+"?" = 0xE6
+"!" = 0xE7
+"." = 0xE8
+"/" = 0xF3
+"," = 0xF4
