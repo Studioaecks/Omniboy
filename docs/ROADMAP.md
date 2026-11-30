@@ -42,10 +42,12 @@ Two rules hold for every version:
 - [x] `--restore-desktop` to undo "Start in the game" from outside.
 - [x] Ruby, Sapphire, Emerald, FireRed and LeafGreen profiles (not yet run
       with a real game).
-- Typing names in the Advance games.
+- Typing names in the Advance games: set aside. The games' own letter grid
+  works well with the keys, so this waits until someone asks for it.
 - Profiles for other languages of every supported game.
-- A guided setup that creates a dedicated Omniboy account whose "desktop" is
-  the game, with a recovery key combination and a one-step uninstall.
+- [x] Windows: a guided setup that creates a dedicated Omniboy account whose
+      "desktop" is the game, with a way out on Ctrl+Shift+Delete and a
+      one-step removal (the scripts run in CI; not yet tried by a person).
 - Linux: Omniboy as its own login session.
 - Reading a cartridge directly through a USB cartridge reader.
 - The first public release, for Windows, Linux and macOS. Nothing is

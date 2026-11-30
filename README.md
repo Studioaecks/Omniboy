@@ -94,7 +94,26 @@ is the desktop. Omniboy can take that place for one account, so the
 computer starts in the game, and the bedroom PC leads to the login screen
 where you sign in to your real account.
 
-Do this in a **spare account made for Omniboy**, never in your main one:
+The quick way is the guided setup. In the Omniboy folder, open the
+`windows` folder and double-click **setup-account**. Windows asks for
+administrator rights, and then the setup:
+
+- adds a standard account named "Omniboy" (you may give it a password),
+- copies Omniboy to `C:\Omniboy` for it,
+- makes that one account start in the game.
+
+Put your games in `C:\Omniboy\games`, sign out and pick "Omniboy" on the
+sign-in screen. Your own account is not changed.
+
+Ways back, from mildest to complete:
+
+| What | How |
+| --- | --- |
+| A normal desktop in the Omniboy account | Inside Omniboy, hold Ctrl and Shift and press Delete. It saves, restores the desktop and signs out. |
+| The same, from your own account | Run `remove-account -KeepAccount` in `C:\Omniboy\windows`. |
+| Remove everything | Double-click **remove-account** in `C:\Omniboy\windows` from your own account. It copies the saves to your Desktop, then removes the account and the folder. |
+
+You can also do it by hand. Do this in a **spare account made for Omniboy**, never in your main one:
 
 1. In Windows Settings, add a second local account, for example "Omniboy".
 2. Sign in to it, put Omniboy somewhere that account can read and that is
