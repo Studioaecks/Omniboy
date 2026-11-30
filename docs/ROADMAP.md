@@ -106,6 +106,22 @@ Two rules hold for every version:
 - One drive that boots almost any PC into a working machine with games,
   tools, a library, an assistant and a way to talk to other machines, with
   no internet and no subscriptions.
+- **Any game you own.** Omniboy grows past one series: import the games
+  you already own, including a PC store library such as Steam, and start
+  them from the home room. Store-bought PC games keep their own launcher and
+  copy protection, so they run through that store's client on the Omniboy
+  drive (on Linux, through its compatibility layer) rather than as loose
+  copies.
+- **A drive with any game.** Build an Omniboy drive that carries a chosen
+  game ready to play: a store library folder on the drive for PC games, or
+  your own cartridge dump for console games.
+- **Any screen.** Play on whatever display is nearby. A screen that takes
+  video (HDMI, USB-C display input) shows the game directly from the
+  computer running the Omniboy drive. A screen that only has a media USB
+  port, such as most car stereos, cannot run or show a PC game by itself:
+  the route there is streaming to it from a small computer, which works on
+  Android-based units and on units with a video input. A game like GTA V
+  still needs a computer strong enough to run it somewhere in the chain.
 - **The workshop.** Select any object in any game (the bed in your room, a
   tree, a creature in the overworld, a character) and open it: save it,
   change how it looks or behaves, and keep several versions to switch
