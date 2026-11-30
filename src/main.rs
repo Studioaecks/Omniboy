@@ -425,6 +425,9 @@ fn menu_items(as_desktop: bool) -> Vec<Item> {
     items
 }
 
+/// What the bedroom PC can lead to. The first entry is the real computer.
+const PC_CHOICES: [&str; 2] = ["Computer", "Item storage"];
+
 enum Screen {
     /// No game is running. Waiting for one to be dropped on the window.
     NeedGame,
@@ -433,7 +436,12 @@ enum Screen {
         selected: usize,
         confirm: Option<Item>,
     },
-    /// The bedroom PC was switched on: fading out.
+    /// The bedroom PC was switched on: the player picks between the real
+    /// computer and the game's own item storage.
+    Choosing {
+        selected: usize,
+    },
+    /// The player picked the real computer: fading out.
     Leaving {
         frame: u32,
     },
@@ -468,6 +476,10 @@ struct App {
     /// Buttons held on controllers, and what was held a frame earlier.
     pad_keys: u16,
     pad_before: u16,
+    /// Buttons that were held when an Omniboy screen closed. The game does
+    /// not see them until they are let go, so the press that answered
+    /// Omniboy does not also press a button in the game.
+    muted: u16,
     #[cfg(feature = "gamepad")]
     gamepads: Option<gamepad::Gamepads>,
     /// True when this account signs in to Omniboy instead of a desktop.
@@ -551,10 +563,12 @@ impl App {
     fn tick(&mut self, el: &ActiveEventLoop) {
         self.poll_gamepads(el);
         match self.screen {
-            Screen::NeedGame | Screen::Menu { .. } => {}
+            Screen::NeedGame | Screen::Menu { .. } | Screen::Choosing { .. } => {}
             Screen::Playing => {
                 let injected = self.session.as_mut().and_then(|s| s.typist_step());
-                self.run_core(injected.unwrap_or(self.keys | self.pad_keys | self.mouse.buttons()));
+                let held = self.keys | self.pad_keys | self.mouse.buttons();
+                self.muted &= held;
+                self.run_core(injected.unwrap_or(held & !self.muted));
                 self.mouse.tick();
                 let Some(s) = self.session.as_mut() else {
                     return;
@@ -562,7 +576,7 @@ impl App {
                 let on = s.pc_is_on();
                 if s.watcher.update(on) {
                     self.silence();
-                    self.screen = Screen::Leaving { frame: 0 };
+                    self.screen = Screen::Choosing { selected: 0 };
                 }
                 self.frames_since_save += 1;
                 if self.frames_since_save >= AUTOSAVE_FRAMES {
@@ -638,7 +652,7 @@ impl App {
             Screen::Playing if self.pad_keys & both == both => {
                 self.key(KeyCode::Escape, true, None, el)
             }
-            Screen::Menu { .. } => {
+            Screen::Menu { .. } | Screen::Choosing { .. } => {
                 let keys = [
                     (pad::UP, KeyCode::ArrowUp),
                     (pad::DOWN, KeyCode::ArrowDown),
@@ -861,6 +875,26 @@ impl App {
                     self.quit(el);
                 }
             }
+            Screen::Choosing { selected } => {
+                let accept = matches!(code, KeyCode::Enter | KeyCode::NumpadEnter);
+                let back = matches!(code, KeyCode::Backspace | KeyCode::Escape);
+                let moved = matches!(
+                    code,
+                    KeyCode::ArrowUp | KeyCode::KeyW | KeyCode::ArrowDown | KeyCode::KeyS
+                );
+                if moved {
+                    self.screen = Screen::Choosing {
+                        selected: (selected + 1) % PC_CHOICES.len(),
+                    };
+                } else if accept && selected == 0 {
+                    self.screen = Screen::Leaving { frame: 0 };
+                } else if accept || back {
+                    // Item storage: the game's own PC menu is already open
+                    // underneath, so playing simply goes on.
+                    self.muted = self.keys | self.pad_keys;
+                    self.screen = Screen::Playing;
+                }
+            }
             Screen::Menu { selected, confirm } => {
                 let items = menu_items(self.as_desktop);
                 let accept = matches!(code, KeyCode::Enter | KeyCode::NumpadEnter);
@@ -926,7 +960,7 @@ impl App {
             Screen::Leaving { frame } => 256 - 256 * frame.min(FADE_FRAMES) / FADE_FRAMES,
             Screen::Returning { frame } => 256 * frame.min(FADE_FRAMES) / FADE_FRAMES,
             Screen::Away { .. } => 0,
-            Screen::Menu { .. } => 80,
+            Screen::Menu { .. } | Screen::Choosing { .. } => 80,
             _ => 256,
         };
         match &self.session {
@@ -994,6 +1028,28 @@ impl App {
                         c.text(bx + 4 * line, y, scale, colour, item.label());
                     }
                 }
+            }
+            Screen::Choosing { selected } => {
+                let (bw, bh) = (200 * scale, 7 * line);
+                let (bx, by) = ((c.width as i32 - bw) / 2, mid - bh / 2);
+                c.rect(
+                    bx - 2 * scale,
+                    by - 2 * scale,
+                    bw + 4 * scale,
+                    bh + 4 * scale,
+                    ui::YELLOW,
+                );
+                c.rect(bx, by, bw, bh, ui::INK);
+                c.text_centred(by + line / 2, scale, ui::SHADE, "The PC is on");
+                for (i, label) in PC_CHOICES.iter().enumerate() {
+                    let y = by + (5 + 3 * i as i32) * line / 2;
+                    let colour = if i == selected { ui::YELLOW } else { ui::CREAM };
+                    if i == selected {
+                        c.text(bx + 2 * line, y, scale, colour, ">");
+                    }
+                    c.text(bx + 4 * line, y, scale, colour, label);
+                }
+                c.text_centred(by + 11 * line / 2, scale, ui::SHADE, "Enter  choose");
             }
             _ => {}
         }
@@ -1099,7 +1155,7 @@ impl ApplicationHandler for App {
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let pressed = state == ElementState::Pressed;
-                if matches!(self.screen, Screen::Menu { .. }) {
+                if matches!(self.screen, Screen::Menu { .. } | Screen::Choosing { .. }) {
                     // In the Omniboy menu a click is Enter or Backspace.
                     let code = match button {
                         MouseButton::Left => Some(KeyCode::Enter),
@@ -1186,6 +1242,7 @@ fn main() -> Result<()> {
         keys: 0,
         pad_keys: 0,
         pad_before: 0,
+        muted: 0,
         #[cfg(feature = "gamepad")]
         gamepads: gamepad::Gamepads::open(),
         as_desktop,

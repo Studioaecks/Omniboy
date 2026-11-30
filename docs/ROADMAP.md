@@ -26,6 +26,8 @@ Two rules hold for every version:
 - [x] Red and Blue profiles.
 - [x] Windows: one account can sign in to the game in place of a desktop,
       with a way back.
+- [x] The bedroom PC asks "Computer or item storage", so the game's own
+      storage stays reachable.
 
 ## v1.0: the game is the way in
 
@@ -36,7 +38,8 @@ Two rules hold for every version:
   the game, with a recovery key combination and a one-step uninstall.
 - Linux: Omniboy as its own login session.
 - Reading a cartridge directly through a USB cartridge reader.
-- Releases for Windows, Linux and macOS.
+- The first public release, for Windows, Linux and macOS. Nothing is
+  published before v1.0.
 
 ## v2.0: the home room
 

@@ -36,8 +36,10 @@ names are used only to say which cartridges Omniboy is compatible with.
 
 ## Running it
 
-1. Get Omniboy from the [releases page](../../releases) and unpack it
-   anywhere, including a USB drive.
+1. Get Omniboy and unpack it anywhere, including a USB drive. The first
+   public release will be v1.0 on the [releases page](../../releases).
+   Until then, packages come from the `omniboy-<system>` files attached to
+   the latest run of the build workflow under the Actions tab.
 2. Make sure the `cores` folder beside the program holds the mGBA core
    (`mgba_libretro.dll` on Windows, `.so` on Linux, `.dylib` on macOS).
    Release packages include it. If you build Omniboy yourself, get the core
@@ -105,11 +107,11 @@ reg delete "HKCU\Software\Microsoft\Windows NT\CurrentVersion\Winlogon" /v Shell
 Then sign out and in. Messages from Omniboy are written to
 `omniboy-data/omniboy.log`.
 
-### Known trade-off
+### Computer or item storage
 
-The bedroom PC now always leads to the real computer, so the item storage
-the game keeps on that PC is not reachable there. The same storage is
-available from the PC in any in-game shop or centre that has one.
+When the bedroom PC is switched on, Omniboy asks where it should lead.
+**Computer** hands the screen to the real computer. **Item storage** (or
+Backspace) stays in the game, on the PC's own storage menu.
 
 ## Building
 
@@ -145,7 +147,8 @@ Where this is going: [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Releasing
 
-Pushing a tag that starts with `v` (for example `v0.1.0`) makes the build
+The first public release is v1.0, so no tag is pushed before then.
+Pushing a tag that starts with `v` (for example `v1.0.0`) makes the build
 workflow publish a GitHub release with one zip for each of Windows, Linux
 and macOS, each holding Omniboy and the mGBA core.
 
