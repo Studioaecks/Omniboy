@@ -51,11 +51,14 @@ names are used only to say which cartridges Omniboy is compatible with.
    (`mgba_libretro.dll` on Windows, `.so` on Linux, `.dylib` on macOS).
    Release packages include it. If you build Omniboy yourself, get the core
    from the libretro project or build it from the mGBA source.
-3. Start Omniboy and drop your game file onto its window. It remembers the
-   game for next time.
+3. Put your game files in the `games` folder beside the program and start
+   Omniboy. Pick a game from the list with the arrow keys and Enter. You
+   can also drop a game file onto the window from anywhere. Omniboy starts
+   the game you played last, and **Change game** in its menu brings the
+   list back.
 
 Everything Omniboy writes (settings, saves) goes in an `omniboy-data` folder
-beside the program. If a save file sits next to your game file, Omniboy
+beside the program. The clock of games that have one is kept with the save. If a save file sits next to your game file, Omniboy
 copies it in on first start and never changes your original.
 
 | Input | Does |
@@ -110,6 +113,9 @@ folder was moved), press Ctrl+Alt+Del, open Task Manager, choose
 ```
 reg delete "HKCU\Software\Microsoft\Windows NT\CurrentVersion\Winlogon" /v Shell /f
 ```
+
+If Omniboy itself still starts, running it once as
+`omniboy --restore-desktop` does the same thing.
 
 Then sign out and in. Messages from Omniboy are written to
 `omniboy-data/omniboy.log`.

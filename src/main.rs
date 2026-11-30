@@ -55,12 +55,16 @@ Usage: omniboy [GAME FILE] [OPTIONS]
 
   GAME FILE            A game you dumped from your own cartridge.
                        Remembered for next time. You can also drop the
-                       file onto the Omniboy window.
+                       file onto the Omniboy window, or keep your games
+                       in the games folder beside Omniboy and pick
+                       one on the start screen.
   --core PATH          Emulator core to use instead of the bundled one.
   --handoff MODE       What switching on the bedroom PC does:
                          desktop  step aside to this desktop (default)
                          login    go to the computer's login screen
   --windowed           Start in a window instead of fullscreen.
+  --restore-desktop    Make this account sign in to its normal desktop
+                       again, then exit. Undoes Start in the game.
   -h, --help           Show this text.
 
 Keys: arrows or WASD move, Enter is A, Backspace is B, left Shift is
@@ -80,6 +84,39 @@ const AUTOSAVE_FRAMES: u32 = 600;
 struct Config {
     game: Option<PathBuf>,
     handoff: Option<String>,
+    /// Games played lately, newest first.
+    #[serde(default)]
+    recent: Vec<PathBuf>,
+}
+
+/// How many played games are remembered.
+const RECENT_GAMES: usize = 12;
+/// Rows of the game list that fit on the start screen.
+const LIST_ROWS: usize = 8;
+
+/// The games to offer on the start screen: every game file in the `games`
+/// folder beside Omniboy, by name, then games played lately from elsewhere.
+fn list_games(folder: &Path, recent: &[PathBuf]) -> Vec<PathBuf> {
+    let is_game = |p: &Path| {
+        p.extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .is_some_and(|e| matches!(e.as_str(), "gb" | "gbc" | "sgb" | "gba"))
+    };
+    let mut games: Vec<PathBuf> = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|p| is_game(p) && p.is_file())
+        .collect();
+    games.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()));
+    for p in recent {
+        if !games.contains(p) && p.is_file() {
+            games.push(p.clone());
+        }
+    }
+    games
 }
 
 struct Options {
@@ -101,6 +138,14 @@ fn parse_args() -> Result<Option<Options>> {
         match arg.to_str() {
             Some("-h") | Some("--help") => return Ok(None),
             Some("--windowed") => o.windowed = true,
+            Some("--restore-desktop") => {
+                if !account::SUPPORTED {
+                    bail!("this system has no \"Start in the game\" setting to undo");
+                }
+                account::restore().context("could not change the setting")?;
+                println!("Done. Sign out and in again for the normal desktop.");
+                std::process::exit(0);
+            }
             Some("--core") => o.core = Some(args.next().context("--core needs a path")?.into()),
             Some("--handoff") => {
                 let value = args.next().context("--handoff needs desktop or login")?;
@@ -121,6 +166,8 @@ fn parse_args() -> Result<Option<Options>> {
 struct Places {
     program_dir: PathBuf,
     data: PathBuf,
+    /// Where the player can keep game files for the start screen's list.
+    games: PathBuf,
 }
 
 impl Places {
@@ -133,7 +180,14 @@ impl Places {
         let data = program_dir.join("omniboy-data");
         std::fs::create_dir_all(data.join("saves"))
             .with_context(|| format!("could not create {}", data.display()))?;
-        Ok(Places { program_dir, data })
+        let games = program_dir.join("games");
+        // Best effort: the list also works from games played before.
+        let _ = std::fs::create_dir_all(&games);
+        Ok(Places {
+            program_dir,
+            data,
+            games,
+        })
     }
 
     fn config_file(&self) -> PathBuf {
@@ -367,6 +421,7 @@ impl Mouse {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Item {
     Back,
+    ChangeGame,
     Quit,
     SignOut,
     PowerOff,
@@ -378,6 +433,7 @@ impl Item {
     fn label(self) -> &'static str {
         match self {
             Item::Back => "Back to game",
+            Item::ChangeGame => "Change game",
             Item::Quit => "Save and quit",
             Item::SignOut => "Save and sign out",
             Item::PowerOff => "Power off",
@@ -408,7 +464,7 @@ impl Item {
 /// The menu for this situation. `as_desktop` is true when Omniboy is what
 /// this account signs in to.
 fn menu_items(as_desktop: bool) -> Vec<Item> {
-    let mut items = vec![Item::Back];
+    let mut items = vec![Item::Back, Item::ChangeGame];
     items.push(if as_desktop {
         Item::SignOut
     } else {
@@ -429,7 +485,8 @@ fn menu_items(as_desktop: bool) -> Vec<Item> {
 const PC_CHOICES: [&str; 2] = ["Computer", "Item storage"];
 
 enum Screen {
-    /// No game is running. Waiting for one to be dropped on the window.
+    /// No game is running: the start screen. It lists the known games and
+    /// waits for a choice, or for a game file dropped on the window.
     NeedGame,
     Playing,
     Menu {
@@ -470,6 +527,9 @@ struct App {
     gfx: Option<Gfx>,
     session: Option<Session>,
     screen: Screen,
+    /// The games on the start screen, and which one is picked.
+    games: Vec<PathBuf>,
+    pick: usize,
     /// A line for the player: an error, or a hint.
     note: Option<String>,
     keys: u16,
@@ -508,6 +568,9 @@ impl App {
                         .ok();
                 }
                 self.config.game = Some(game.to_path_buf());
+                self.config.recent.retain(|p| p != game);
+                self.config.recent.insert(0, game.to_path_buf());
+                self.config.recent.truncate(RECENT_GAMES);
                 self.places.save_config(&self.config);
                 self.session = Some(session);
                 self.screen = Screen::Playing;
@@ -515,10 +578,24 @@ impl App {
             }
             Err(e) => {
                 report!("{e:#}");
+                self.show_games();
                 self.note = Some(format!("{e:#}"));
-                self.screen = Screen::NeedGame;
             }
         }
+    }
+
+    /// Goes to the start screen with a fresh list of games. The game played
+    /// last is the one picked.
+    fn show_games(&mut self) {
+        self.games = list_games(&self.places.games, &self.config.recent);
+        self.pick = self
+            .config
+            .game
+            .as_ref()
+            .and_then(|last| self.games.iter().position(|p| p == last))
+            .unwrap_or(0);
+        self.note = None;
+        self.screen = Screen::NeedGame;
     }
 
     fn frame_time(&self) -> Duration {
@@ -652,7 +729,7 @@ impl App {
             Screen::Playing if self.pad_keys & both == both => {
                 self.key(KeyCode::Escape, true, None, el)
             }
-            Screen::Menu { .. } | Screen::Choosing { .. } => {
+            Screen::NeedGame | Screen::Menu { .. } | Screen::Choosing { .. } => {
                 let keys = [
                     (pad::UP, KeyCode::ArrowUp),
                     (pad::DOWN, KeyCode::ArrowDown),
@@ -675,6 +752,13 @@ impl App {
         let failed = |what: &str, e: std::io::Error| Some(format!("Could not {what}: {e}"));
         self.note = match item {
             Item::Back => None,
+            Item::ChangeGame => {
+                self.save();
+                self.session = None;
+                self.silence();
+                self.show_games();
+                return;
+            }
             Item::Quit => {
                 self.quit(el);
                 return;
@@ -868,6 +952,19 @@ impl App {
                     Err(e) => Some(format!("Could not change the setting: {e}")),
                 };
             }
+            Screen::NeedGame if matches!(code, KeyCode::ArrowUp | KeyCode::KeyW) => {
+                self.pick = self.pick.saturating_sub(1);
+            }
+            Screen::NeedGame if matches!(code, KeyCode::ArrowDown | KeyCode::KeyS) => {
+                self.pick = (self.pick + 1).min(self.games.len().saturating_sub(1));
+            }
+            Screen::NeedGame if matches!(code, KeyCode::Enter | KeyCode::NumpadEnter) => {
+                if let Some(game) = self.games.get(self.pick).cloned() {
+                    // The press that picked the game is not for the game.
+                    self.muted = self.keys | self.pad_keys;
+                    self.load_game(&game);
+                }
+            }
             Screen::NeedGame if code == KeyCode::Escape => {
                 if account::is_desktop() || self.as_desktop {
                     self.choose(Item::SignOut, el);
@@ -973,25 +1070,77 @@ impl App {
         let mid = c.height as i32 / 2;
         match self.screen {
             Screen::NeedGame => {
-                c.text_centred(mid - 4 * line, scale * 3, ui::YELLOW, "OMNIBOY");
-                c.text_centred(
-                    mid,
-                    scale,
-                    ui::CREAM,
-                    "Drop your game file onto this window",
-                );
-                c.text_centred(
-                    mid + line,
-                    scale,
-                    ui::SHADE,
-                    "Use a game you dumped from your own cartridge",
-                );
-                let hint = if self.as_desktop {
+                let leave = if self.as_desktop {
                     "Esc to sign out   Delete for the normal desktop"
                 } else {
                     "Esc to quit"
                 };
-                c.text_centred(mid + 3 * line, scale, ui::SHADE, hint);
+                if self.games.is_empty() {
+                    c.text_centred(mid - 4 * line, scale * 3, ui::YELLOW, "OMNIBOY");
+                    c.text_centred(
+                        mid,
+                        scale,
+                        ui::CREAM,
+                        "Drop your game file onto this window",
+                    );
+                    c.text_centred(
+                        mid + line,
+                        scale,
+                        ui::SHADE,
+                        "or put it in the games folder beside Omniboy",
+                    );
+                    c.text_centred(
+                        mid + 2 * line,
+                        scale,
+                        ui::SHADE,
+                        "Use a game you dumped from your own cartridge",
+                    );
+                    c.text_centred(mid + 4 * line, scale, ui::SHADE, leave);
+                } else {
+                    let rows = LIST_ROWS.min(self.games.len());
+                    let top = mid - (rows as i32 + 7) * line / 2;
+                    c.text_centred(top, scale * 3, ui::YELLOW, "OMNIBOY");
+                    // Keep the picked game in view.
+                    let first = self
+                        .pick
+                        .saturating_sub(rows - 1)
+                        .min(self.games.len() - rows);
+                    let max = (c.width as i32 / (8 * scale)).max(12) as usize - 6;
+                    let left = (c.width as i32 - (max.min(30) as i32 + 3) * 8 * scale) / 2;
+                    for (row, game) in self.games.iter().skip(first).take(rows).enumerate() {
+                        let y = top + (4 + row as i32) * line;
+                        let picked = first + row == self.pick;
+                        let colour = if picked { ui::YELLOW } else { ui::CREAM };
+                        if picked {
+                            c.text(left, y, scale, colour, ">");
+                        }
+                        let name = game
+                            .file_stem()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .unwrap_or_default();
+                        c.text(
+                            left + 3 * 8 * scale,
+                            y,
+                            scale,
+                            colour,
+                            &fit(&name, max.min(30)),
+                        );
+                    }
+                    let below = top + (5 + rows as i32) * line;
+                    let more = self.games.len() - rows;
+                    if more > 0 {
+                        let text = format!("{} of {}", self.pick + 1, self.games.len());
+                        c.text_centred(below - line / 2, scale, ui::SHADE, &text);
+                    }
+                    c.text_centred(below + line, scale, ui::SHADE, "Enter to play");
+                    c.text_centred(
+                        below + 2 * line,
+                        scale,
+                        ui::SHADE,
+                        "Drop a game file here to add it",
+                    );
+                    c.text_centred(below + 3 * line, scale, ui::SHADE, leave);
+                }
             }
             Screen::Menu { selected, confirm } => {
                 let (bw, bh) = (240 * scale, 10 * line);
@@ -1122,8 +1271,9 @@ impl ApplicationHandler for App {
             .game
             .clone()
             .or_else(|| self.config.game.clone());
-        if let Some(game) = game {
-            self.load_game(&game);
+        match game {
+            Some(game) => self.load_game(&game),
+            None => self.show_games(),
         }
         self.next_tick = Instant::now();
     }
@@ -1155,7 +1305,10 @@ impl ApplicationHandler for App {
             }
             WindowEvent::MouseInput { state, button, .. } => {
                 let pressed = state == ElementState::Pressed;
-                if matches!(self.screen, Screen::Menu { .. } | Screen::Choosing { .. }) {
+                if matches!(
+                    self.screen,
+                    Screen::NeedGame | Screen::Menu { .. } | Screen::Choosing { .. }
+                ) {
                     // In the Omniboy menu a click is Enter or Backspace.
                     let code = match button {
                         MouseButton::Left => Some(KeyCode::Enter),
@@ -1238,6 +1391,8 @@ fn main() -> Result<()> {
         gfx: None,
         session: None,
         screen: Screen::NeedGame,
+        games: Vec::new(),
+        pick: 0,
         note: None,
         keys: 0,
         pad_keys: 0,
@@ -1308,15 +1463,51 @@ mod tests {
 }
 
 #[cfg(test)]
+mod list_tests {
+    use super::*;
+
+    #[test]
+    fn the_game_list_holds_the_folder_then_other_recent_games() {
+        let dir = std::env::temp_dir().join(format!("omniboy-list-{}", std::process::id()));
+        let games = dir.join("games");
+        let elsewhere = dir.join("elsewhere");
+        std::fs::create_dir_all(&games).unwrap();
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        for name in ["b two.GBC", "A one.gb", "c three.gba", "notes.txt", "d.sav"] {
+            std::fs::write(games.join(name), b"x").unwrap();
+        }
+        std::fs::write(elsewhere.join("old.gb"), b"x").unwrap();
+        let recent = [
+            games.join("c three.gba"),
+            elsewhere.join("old.gb"),
+            elsewhere.join("gone.gb"),
+        ];
+        let names: Vec<String> = list_games(&games, &recent)
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["A one.gb", "b two.GBC", "c three.gba", "old.gb"]);
+        assert!(list_games(&dir.join("missing"), &[]).is_empty());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(test)]
 mod menu_tests {
     use super::*;
 
     #[test]
     fn menu_fits_the_situation() {
         let normal = menu_items(false);
-        assert_eq!(&normal[..3], [Item::Back, Item::Quit, Item::PowerOff]);
+        assert_eq!(
+            &normal[..4],
+            [Item::Back, Item::ChangeGame, Item::Quit, Item::PowerOff]
+        );
         let desktop = menu_items(true);
-        assert_eq!(&desktop[..3], [Item::Back, Item::SignOut, Item::PowerOff]);
+        assert_eq!(
+            &desktop[..4],
+            [Item::Back, Item::ChangeGame, Item::SignOut, Item::PowerOff]
+        );
         assert_eq!(normal.contains(&Item::BecomeDesktop), account::SUPPORTED);
         assert_eq!(desktop.contains(&Item::RestoreDesktop), account::SUPPORTED);
         assert!(
@@ -1329,6 +1520,7 @@ mod menu_tests {
     fn menu_text_fits_the_box() {
         for item in [
             Item::Back,
+            Item::ChangeGame,
             Item::Quit,
             Item::SignOut,
             Item::PowerOff,

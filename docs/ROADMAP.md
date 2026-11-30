@@ -36,6 +36,10 @@ Two rules hold for every version:
       run with a real game).
 - [x] Release workflow: a version tag publishes packages for three systems.
 - [x] The clock of Gold, Silver and Crystal keeps running between sessions.
+- [x] A game list on the start screen, fed by a `games` folder, and
+      "Change game" in the menu. Nothing has to be dragged in, which matters
+      when the game is the desktop.
+- [x] `--restore-desktop` to undo "Start in the game" from outside.
 - [x] Ruby, Sapphire, Emerald, FireRed and LeafGreen profiles (not yet run
       with a real game).
 - Typing names in the Advance games.
