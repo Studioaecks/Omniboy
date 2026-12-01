@@ -169,6 +169,30 @@ When the bedroom PC is switched on, Omniboy asks where it should lead.
 **Computer** hands the screen to the real computer. **Item storage** (or
 Backspace) stays in the game, on the PC's own storage menu.
 
+### Teaching Omniboy a game it does not know
+
+Omniboy knows where the bedroom PC is in the English games in the table
+above. For another language, another revision or another game, the menu
+says "(no PC yet)" or "(unverified)" beside the game's name and offers
+**Teach the PC**. Choose it and Omniboy asks you to show it six moments,
+pressing F9 at each one:
+
+1. standing at the PC in your room, PC off
+2. the PC switched on, its message showing
+3. the PC closed, a few steps away
+4. the game's own menu open
+5. outside the room
+6. back at the PC, switched on again
+
+Omniboy compares the game's working memory across those moments and keeps
+the few places that tell "the PC in my room is on" apart from the rest.
+Esc stops the lesson and changes nothing. What it learns is one small text
+file of addresses and numbers in `omniboy-data/profiles`. Delete the file
+to forget it, or teach again to replace it.
+
+A taught game gets the PC handoff. Typing names on the keyboard is only
+there for the built-in games.
+
 ## Building
 
 ```

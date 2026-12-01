@@ -13,6 +13,7 @@ use omniboy::handoff::{self, Mode, account};
 use omniboy::library::{self, Match, Platform};
 use omniboy::profile::{Profile, Watcher};
 use omniboy::retro::{self, Core, pad};
+use omniboy::teach::{self, Lesson};
 use omniboy::typing::Typist;
 use omniboy::ui::{self, Canvas};
 use serde::{Deserialize, Serialize};
@@ -282,6 +283,10 @@ struct Session {
     saved: Vec<u8>,
     /// One line about the game, shown in the menu.
     label: String,
+    info: library::RomInfo,
+    /// True unless a built-in profile fits this exact game: the player
+    /// can then show Omniboy where the PC is.
+    teachable: bool,
 }
 
 impl Session {
@@ -295,8 +300,12 @@ impl Session {
         if info.platform == Platform::Unknown {
             bail!("that does not look like a Game Boy or Game Boy Advance game");
         }
-        let profiles = Profile::built_in();
+        let mut profiles = Profile::built_in();
+        let built_in = profiles.len();
+        profiles.extend(learned_profiles(&places.data.join("profiles")));
         let found = library::find_profile(&info, &profiles);
+        let teachable = !matches!(&found, Some((p, Match::Exact))
+            if profiles[..built_in].iter().any(|b| b.id == p.id));
         let label = match &found {
             Some((p, Match::Exact)) => p.label.clone(),
             Some((p, Match::TitleOnly)) => format!("{} (unverified)", p.label),
@@ -334,6 +343,8 @@ impl Session {
             save_path,
             saved,
             label,
+            info,
+            teachable,
         })
     }
 
@@ -397,6 +408,35 @@ impl Session {
             None => false,
         }
     }
+}
+
+/// The profiles the player taught Omniboy, read from its data folder. A
+/// file that does not read is skipped with a line in the log.
+fn learned_profiles(folder: &Path) -> Vec<Profile> {
+    let Ok(entries) = std::fs::read_dir(folder) else {
+        return Vec::new();
+    };
+    let mut files: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "toml"))
+        .collect();
+    files.sort();
+    files
+        .iter()
+        .filter_map(|file| {
+            let parsed = std::fs::read_to_string(file)
+                .map_err(anyhow::Error::from)
+                .and_then(|text| Profile::parse(&text));
+            match parsed {
+                Ok(p) => Some(p),
+                Err(e) => {
+                    report!("skipping {}: {e:#}", file.display());
+                    None
+                }
+            }
+        })
+        .collect()
 }
 
 /// Mouse control. A left click is A, the right button is B, and holding
@@ -471,6 +511,8 @@ enum Item {
     PowerOff,
     BecomeDesktop,
     RestoreDesktop,
+    /// Show Omniboy where the bedroom PC is in a game it does not know.
+    Teach,
 }
 
 impl Item {
@@ -483,6 +525,7 @@ impl Item {
             Item::PowerOff => "Power off",
             Item::BecomeDesktop => "Start in the game",
             Item::RestoreDesktop => "Start in the desktop",
+            Item::Teach => "Teach the PC",
         }
     }
 
@@ -513,8 +556,11 @@ fn is_way_out(code: KeyCode, ctrl: bool, shift: bool) -> bool {
 
 /// The menu for this situation. `as_desktop` is true when Omniboy is what
 /// this account signs in to.
-fn menu_items(as_desktop: bool) -> Vec<Item> {
+fn menu_items(as_desktop: bool, teachable: bool) -> Vec<Item> {
     let mut items = vec![Item::Back, Item::ChangeGame];
+    if teachable {
+        items.push(Item::Teach);
+    }
     items.push(if as_desktop {
         Item::SignOut
     } else {
@@ -582,6 +628,11 @@ struct App {
     pick: usize,
     /// A line for the player: an error, or a hint.
     note: Option<String>,
+    /// The player is showing Omniboy where the PC is.
+    lesson: Option<Lesson>,
+    /// What was known about this game's PC before the lesson, put back if
+    /// the lesson is stopped.
+    set_aside: Option<Profile>,
     keys: u16,
     /// Buttons held on controllers, and what was held a frame earlier.
     pad_keys: u16,
@@ -728,6 +779,13 @@ impl App {
                 let Some(s) = self.session.as_mut() else {
                     return;
                 };
+                if let Some(lesson) = self.lesson.as_mut()
+                    && lesson.frame(&|addr| s.core.read(addr))
+                    && lesson.is_done()
+                {
+                    self.finish_lesson();
+                    return;
+                }
                 let on = s.pc_is_on();
                 if s.watcher.update(on) {
                     self.silence();
@@ -832,6 +890,7 @@ impl App {
             Item::Back => None,
             Item::ChangeGame => {
                 self.save();
+                self.lesson = None;
                 self.session = None;
                 self.silence();
                 self.show_games();
@@ -876,9 +935,18 @@ impl App {
                 }
                 Err(e) => failed("change the setting", e),
             },
+            Item::Teach => {
+                if let Some(s) = self.session.as_mut() {
+                    // Whatever was known about this game's PC is set
+                    // aside, so it cannot fire in the middle of a lesson.
+                    self.set_aside = s.profile.take();
+                    self.lesson = Some(Lesson::new(&s.info.platform));
+                }
+                None
+            }
         };
         self.screen = match item {
-            Item::Back => Screen::Playing,
+            Item::Back | Item::Teach => Screen::Playing,
             _ => Screen::Menu {
                 selected: 0,
                 confirm: None,
@@ -930,6 +998,57 @@ impl App {
         }
         self.next_tick = Instant::now();
         self.screen = Screen::Returning { frame: 0 };
+    }
+
+    /// True when the menu should offer to teach this game's PC.
+    fn teachable(&self) -> bool {
+        self.lesson.is_none() && self.session.as_ref().is_some_and(|s| s.teachable)
+    }
+
+    /// The sixth moment was shown: work out the profile, keep it in the
+    /// data folder and start using it.
+    fn finish_lesson(&mut self) {
+        self.silence();
+        let (Some(lesson), Some(s)) = (self.lesson.take(), self.session.as_mut()) else {
+            return;
+        };
+        self.screen = Screen::Menu {
+            selected: 0,
+            confirm: None,
+        };
+        let Some(conditions) = lesson.conditions() else {
+            s.profile = self.set_aside.take();
+            self.note = Some("The PC could not be told apart. Try once more.".into());
+            return;
+        };
+        let text = teach::profile_text(&s.info, &conditions);
+        let profile = match Profile::parse(&text) {
+            Ok(p) => p,
+            Err(e) => {
+                report!("the learned profile does not read: {e:#}");
+                s.profile = self.set_aside.take();
+                self.note = Some("That did not work. Try once more.".into());
+                return;
+            }
+        };
+        let folder = self.places.data.join("profiles");
+        let file = folder.join(format!("{}.toml", profile.id));
+        if let Err(e) = std::fs::create_dir_all(&folder).and_then(|_| std::fs::write(&file, &text))
+        {
+            report!("could not write {}: {e}", file.display());
+            self.note = Some("Learned, but it could not be saved.".into());
+        } else {
+            self.note = Some("Learned. Close the PC, then switch it on.".into());
+        }
+        // The PC is on right now. It counts from the next time it is
+        // switched on.
+        let mut watcher = Watcher::new(profile.pc_on.settle);
+        for _ in 0..=profile.pc_on.settle {
+            watcher.update(true);
+        }
+        s.watcher = watcher;
+        s.label = profile.label.clone();
+        s.profile = Some(profile);
     }
 
     fn quit(&mut self, el: &ActiveEventLoop) {
@@ -1035,6 +1154,23 @@ impl App {
             return;
         }
         match self.screen {
+            Screen::Playing if self.lesson.is_some() && code == KeyCode::Escape => {
+                self.lesson = None;
+                if let Some(s) = self.session.as_mut() {
+                    s.profile = self.set_aside.take();
+                }
+                self.note = Some("Teaching stopped. Nothing was changed.".into());
+                self.screen = Screen::Menu {
+                    selected: 0,
+                    confirm: None,
+                };
+                self.silence();
+            }
+            Screen::Playing if code == KeyCode::F9 => {
+                if let (Some(lesson), Some(s)) = (self.lesson.as_mut(), self.session.as_ref()) {
+                    lesson.press(&|addr| s.core.read(addr));
+                }
+            }
             Screen::Playing if code == KeyCode::Escape => {
                 self.silence();
                 self.note = None;
@@ -1105,7 +1241,7 @@ impl App {
                 }
             }
             Screen::Menu { selected, confirm } => {
-                let items = menu_items(self.as_desktop);
+                let items = menu_items(self.as_desktop, self.teachable());
                 let accept = matches!(code, KeyCode::Enter | KeyCode::NumpadEnter);
                 let back = matches!(code, KeyCode::Backspace | KeyCode::Escape);
                 if let Some(item) = confirm {
@@ -1148,6 +1284,7 @@ impl App {
     }
 
     fn draw(&mut self) -> Result<()> {
+        let teachable = self.teachable();
         let Some(g) = self.gfx.as_mut() else {
             return Ok(());
         };
@@ -1286,7 +1423,7 @@ impl App {
                         "Enter  yes     Backspace  no",
                     );
                 } else {
-                    for (i, item) in menu_items(self.as_desktop).iter().enumerate() {
+                    for (i, item) in menu_items(self.as_desktop, teachable).iter().enumerate() {
                         let y = by + (4 + i as i32) * line;
                         let colour = if i == selected { ui::YELLOW } else { ui::CREAM };
                         if i == selected {
@@ -1319,6 +1456,16 @@ impl App {
                 c.text_centred(by + 11 * line / 2, scale, ui::SHADE, "Enter  choose");
             }
             _ => {}
+        }
+        if let (Some(lesson), Screen::Playing) = (&self.lesson, &self.screen) {
+            let lines = if lesson.is_taking() {
+                ["Looking. Keep the game as it is", "for a moment."]
+            } else {
+                teach::STEPS[lesson.step().min(teach::STEPS.len() - 1)]
+            };
+            c.rect(0, 0, c.width as i32, 3 * line, ui::INK);
+            c.text_centred(line / 2, scale, ui::YELLOW, lines[0]);
+            c.text_centred(3 * line / 2, scale, ui::YELLOW, lines[1]);
         }
         if let Some(note) = &self.note
             && matches!(self.screen, Screen::NeedGame | Screen::Menu { .. })
@@ -1542,6 +1689,8 @@ fn main() -> Result<()> {
         #[cfg(feature = "gamepad")]
         gamepads: gamepad::Gamepads::open(),
         as_desktop,
+        lesson: None,
+        set_aside: None,
         ctrl: false,
         shift: false,
         typed: false,
@@ -1650,12 +1799,12 @@ mod menu_tests {
 
     #[test]
     fn menu_fits_the_situation() {
-        let normal = menu_items(false);
+        let normal = menu_items(false, false);
         assert_eq!(
             &normal[..4],
             [Item::Back, Item::ChangeGame, Item::Quit, Item::PowerOff]
         );
-        let desktop = menu_items(true);
+        let desktop = menu_items(true, false);
         assert_eq!(
             &desktop[..4],
             [Item::Back, Item::ChangeGame, Item::SignOut, Item::PowerOff]
