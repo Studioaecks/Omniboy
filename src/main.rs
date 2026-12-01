@@ -72,6 +72,9 @@ Usage: omniboy [GAME FILE] [OPTIONS]
                        again, then exit. Undoes Start in the game.
   -h, --help           Show this text.
 
+In an account that starts in the game, Ctrl+Shift+Delete gives the
+account its normal desktop back and signs out.
+
 Keys: arrows or WASD move, Enter is A, Backspace is B, left Shift is
 Select, right Shift is Start, Esc opens the Omniboy menu, F11 switches
 fullscreen. On a naming screen, just type the name and press Enter.
@@ -502,6 +505,12 @@ impl Item {
     }
 }
 
+/// Ctrl+Shift+Delete: gives an account that starts in the game its normal
+/// desktop back and signs it out.
+fn is_way_out(code: KeyCode, ctrl: bool, shift: bool) -> bool {
+    ctrl && shift && code == KeyCode::Delete
+}
+
 /// The menu for this situation. `as_desktop` is true when Omniboy is what
 /// this account signs in to.
 fn menu_items(as_desktop: bool) -> Vec<Item> {
@@ -590,6 +599,9 @@ struct App {
     gamepads: Option<gamepad::Gamepads>,
     /// True when this account signs in to Omniboy instead of a desktop.
     as_desktop: bool,
+    /// Ctrl and Shift as held right now, for the way out of a game account.
+    ctrl: bool,
+    shift: bool,
     /// Typing on a naming screen: true from the first typed letter until
     /// the player moves the letter cursor, so Enter confirms the name.
     typed: bool,
@@ -927,6 +939,24 @@ impl App {
     }
 
     fn key(&mut self, code: KeyCode, pressed: bool, text: Option<&str>, el: &ActiveEventLoop) {
+        match code {
+            KeyCode::ControlLeft | KeyCode::ControlRight => self.ctrl = pressed,
+            KeyCode::ShiftLeft | KeyCode::ShiftRight => self.shift = pressed,
+            _ => {}
+        }
+        // The way out of an account that starts in the game: it works on
+        // every screen, so the account can always get its desktop back.
+        if pressed && self.as_desktop && is_way_out(code, self.ctrl, self.shift) {
+            self.save();
+            match account::restore() {
+                Ok(()) => {
+                    self.as_desktop = false;
+                    self.choose(Item::SignOut, el);
+                }
+                Err(e) => self.note = Some(format!("Could not change the setting: {e}")),
+            }
+            return;
+        }
         // On a naming screen the letter keys type, so they stop being
         // buttons, and the Shift keys go back to being Shift.
         let naming = pressed
@@ -1512,6 +1542,8 @@ fn main() -> Result<()> {
         #[cfg(feature = "gamepad")]
         gamepads: gamepad::Gamepads::open(),
         as_desktop,
+        ctrl: false,
+        shift: false,
         typed: false,
         mouse: Mouse::default(),
         next_tick: Instant::now(),
@@ -1605,6 +1637,15 @@ mod list_tests {
 
 #[cfg(test)]
 mod menu_tests {
+    #[test]
+    fn the_way_out_needs_all_three_keys() {
+        use winit::keyboard::KeyCode;
+        assert!(super::is_way_out(KeyCode::Delete, true, true));
+        assert!(!super::is_way_out(KeyCode::Delete, true, false));
+        assert!(!super::is_way_out(KeyCode::Delete, false, true));
+        assert!(!super::is_way_out(KeyCode::Backspace, true, true));
+    }
+
     use super::*;
 
     #[test]

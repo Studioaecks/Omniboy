@@ -90,6 +90,45 @@ jobs:
           Licence:     https://www.mozilla.org/MPL/2.0/
           EOF
 
+      # The guided account setup is run for real here: the runner is an
+      # administrator, so the scripts can add and remove a test account.
+      - name: Add the Windows account setup to the package
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          mkdir -p package/windows
+          cp packaging/windows/* package/windows/
+
+      - name: Try the Windows account setup and its removal
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $folder = "$env:RUNNER_TEMP\OmniboyTry"
+          & package\windows\setup-account.ps1 -Name OmniboyTry -Folder $folder -Yes
+          if ($LASTEXITCODE) { throw 'setup failed' }
+          . package\windows\common.ps1
+          $user = Get-LocalUser -Name OmniboyTry
+          $shell = Get-AccountShell $user.SID.Value
+          Write-Host "Shell of the test account: $shell"
+          if ($shell -ne "`"$folder\omniboy.exe`"") { throw 'the account does not start in the game' }
+          if (-not (Test-Path "$folder\omniboy.exe")) { throw 'Omniboy was not copied' }
+          if (Test-Path "$folder\windows\setup-account.ps1") { } else { throw 'the scripts were not copied' }
+
+          & package\windows\remove-account.ps1 -Name OmniboyTry -Folder $folder -KeepAccount -Yes
+          if ($LASTEXITCODE) { throw 'restoring the desktop failed' }
+          if (Get-AccountShell $user.SID.Value) { throw 'the desktop was not restored' }
+
+          New-Item -ItemType Directory -Force "$folder\omniboy-data" | Out-Null
+          Set-Content "$folder\omniboy-data\try.sav" 'save'
+          & package\windows\remove-account.ps1 -Name OmniboyTry -Folder $folder -Yes
+          if ($LASTEXITCODE) { throw 'removal failed' }
+          if (Get-LocalUser -Name OmniboyTry -ErrorAction SilentlyContinue) { throw 'the account is still there' }
+          if (Test-Path $folder) { throw 'the folder is still there' }
+          if (Get-ProfilePath $user.SID.Value) { throw 'the profile is still there' }
+          $kept = Get-ChildItem ([Environment]::GetFolderPath('Desktop')) -Filter 'Omniboy saves*'
+          if (-not $kept) { throw 'the saves were not kept' }
+
       - uses: actions/upload-artifact@v4
         with:
           name: omniboy-${{ runner.os }}
