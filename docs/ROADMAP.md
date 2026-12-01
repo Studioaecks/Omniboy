@@ -68,8 +68,15 @@ Two rules hold for every version:
 - [x] Cores that draw with the graphics card: Omniboy lends them an
       OpenGL context and reads the picture back (tried with the dual-screen
       core's OpenGL mode, `OMNIBOY_DS_OPENGL=1`).
-- Games for the 3D handheld that followed, on top of that. Only decrypted
-  dumps of the player's own cartridges; no console keys.
+- [x] Games for the 3D handheld that followed, on top of that, with the
+      Azahar core: they start, with both screens, the pen and the Circle
+      Pad (tried with a test program only). Only decrypted dumps of the
+      player's own cartridges; no console keys.
+- The bedroom PC in those games: the core publishes the game's memory
+  once, before the game has any, so Omniboy cannot watch it yet. Needs a
+  small change to the core, offered to its authors.
+- A picture that fills small screens: the 400 x 480 picture of the 3D
+  handheld only doubles on screens at least 960 pixels tall.
 
 ## v3.0: Omniboy on a drive
 

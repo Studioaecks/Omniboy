@@ -464,3 +464,179 @@ fn a_dual_screen_game_runs_and_its_memory_is_read_at_its_own_addresses() {
     core.set_touch(None);
     core.run_frame();
 }
+
+/// A tiny home-made program for the 3D dual-screen handheld, in the
+/// homebrew format ("3DSX"). It asks the console's display service for the
+/// screens, fills one picture in video memory with red and one with blue,
+/// shows the red one on the upper screen and the blue one on the lower,
+/// then sleeps a frame at a time, for ever. Fifty-seven original
+/// instructions, a table and a header.
+fn tiny_3d_program() -> Vec<u8> {
+    // Assembled from these lines; the comments are the source.
+    let program: [u32; 103] = [
+        0xEE1D_4F70, // mrc  p15, 0, r4, c13, c0, 3  this thread's own storage
+        0xE284_4080, // add  r4, r4, #0x80           where messages to services go
+        0xE28F_10D4, // adr  r1, port_name
+        0xEF00_002D, // svc  0x2D                    connect to the service manager
+        0xE1A0_5001, // mov  r5, r1
+        0xE59F_0168, // ldr  r0, =0x00010002         message: register with it
+        0xE584_0000, // str  r0, [r4]
+        0xE3A0_0020, // mov  r0, #0x20
+        0xE584_0004, // str  r0, [r4, #4]
+        0xE1A0_0005, // mov  r0, r5
+        0xEF00_0032, // svc  0x32                    send
+        0xE59F_0154, // ldr  r0, =0x00050100         message: ask for a service by name
+        0xE584_0000, // str  r0, [r4]
+        0xE28F_10B0, // adr  r1, display_name
+        0xE591_0000, // ldr  r0, [r1]
+        0xE584_0004, // str  r0, [r4, #4]
+        0xE591_0004, // ldr  r0, [r1, #4]
+        0xE584_0008, // str  r0, [r4, #8]
+        0xE3A0_0008, // mov  r0, #8                  the name's length
+        0xE584_000C, // str  r0, [r4, #12]
+        0xE3A0_0000, // mov  r0, #0
+        0xE584_0010, // str  r0, [r4, #16]
+        0xE1A0_0005, // mov  r0, r5
+        0xEF00_0032, // svc  0x32
+        0xE594_600C, // ldr  r6, [r4, #12]           the display service
+        0xE59F_0120, // ldr  r0, =0x00160042         message: ask for the screens
+        0xE584_0000, // str  r0, [r4]
+        0xE3A0_0000, // mov  r0, #0
+        0xE584_0004, // str  r0, [r4, #4]
+        0xE584_0008, // str  r0, [r4, #8]
+        0xE59F_0110, // ldr  r0, =0xFFFF8001         "this program"
+        0xE584_000C, // str  r0, [r4, #12]
+        0xE1A0_0006, // mov  r0, r6
+        0xEF00_0032, // svc  0x32
+        0xE28F_7064, // adr  r7, table               eighteen registers to write
+        0xE3A0_8012, // mov  r8, #18
+        0xE597_1000, // next: ldr r1, [r7]           which register
+        0xE287_2004, // add  r2, r7, #4              where its new value is
+        0xEB00_0006, // bl   write_register
+        0xE287_7008, // add  r7, r7, #8
+        0xE258_8001, // subs r8, r8, #1
+        0x1AFF_FFF9, // bne  next
+        0xE59F_00E4, // idle: ldr r0, =16000000      nanoseconds to sleep
+        0xE3A0_1000, // mov  r1, #0
+        0xEF00_000A, // svc  0x0A                    sleep
+        0xEAFF_FFFB, // b    idle
+        0xE59F_00D8, // write_register: ldr r0, =0x00010082   message: write a register
+        0xE584_0000, // str  r0, [r4]
+        0xE584_1004, // str  r1, [r4, #4]
+        0xE3A0_0004, // mov  r0, #4                  four bytes
+        0xE584_0008, // str  r0, [r4, #8]
+        0xE59F_00B0, // ldr  r0, =0x00010002         "four bytes follow, at:"
+        0xE584_000C, // str  r0, [r4, #12]
+        0xE584_2010, // str  r2, [r4, #16]
+        0xE1A0_0006, // mov  r0, r6
+        0xEF00_0032, // svc  0x32
+        0xE12F_FF1E, // bx   lr
+        0x3A76_7273, // port_name: "srv:"
+        0x0000_0000,
+        0x3A70_7367, // display_name: "gsp::Gpu"
+        0x7570_473A,
+        0x0040_0010, // table: fill video memory from its start...
+        0x0300_0000,
+        0x0040_0014, // ...to 240 x 400 pixels later...
+        0x0300_5DC0,
+        0x0040_0018, // ...with red...
+        0x0000_F800,
+        0x0040_001C, // ...now
+        0x0000_0001,
+        0x0040_0020, // and after that, from here...
+        0x0300_6000,
+        0x0040_0024, // ...to 240 x 320 pixels later...
+        0x0300_AB00,
+        0x0040_0028, // ...with blue...
+        0x0000_001F,
+        0x0040_002C, // ...now
+        0x0000_0001,
+        0x0040_045C, // upper screen: 240 x 400, lying on its side
+        0x0190_00F0,
+        0x0040_0468, // its picture is at the start of video memory
+        0x1800_0000,
+        0x0040_0470, // 16 bits a pixel
+        0x0000_0002,
+        0x0040_0478, // show the first picture
+        0x0000_0000,
+        0x0040_0490, // 480 bytes a line
+        0x0000_01E0,
+        0x0040_055C, // lower screen: 240 x 320
+        0x0140_00F0,
+        0x0040_0568, // its picture is the second one
+        0x1803_0000,
+        0x0040_0570, // 16 bits a pixel
+        0x0000_0002,
+        0x0040_0578, // show the first picture
+        0x0000_0000,
+        0x0040_0590, // 480 bytes a line
+        0x0000_01E0,
+        0x0001_0002, // the values loaded with "ldr =" above
+        0x0005_0100,
+        0x0016_0042,
+        0xFFFF_8001,
+        0x00F4_2400,
+        0x0001_0082,
+    ];
+    let mut file = Vec::new();
+    file.extend_from_slice(b"3DSX");
+    file.extend_from_slice(&0x20u16.to_le_bytes()); // header length
+    file.extend_from_slice(&8u16.to_le_bytes()); // length of a relocation header
+    for v in [0u32, 0, 4 * program.len() as u32, 4, 4, 0] {
+        // version, flags, then the lengths of code, constants, data, and
+        // of the data that starts out empty
+        file.extend_from_slice(&v.to_le_bytes());
+    }
+    file.extend_from_slice(&[0u8; 24]); // nothing to relocate, three times
+    for w in program {
+        file.extend_from_slice(&w.to_le_bytes());
+    }
+    file.extend_from_slice(&[0u8; 8]); // constants and data
+    file
+}
+
+/// Needs an Azahar libretro core: point OMNIBOY_TEST_3DS_CORE at one. No
+/// graphics card is lent here, so the core draws by itself.
+#[test]
+fn a_program_for_the_3d_handheld_runs() {
+    use omniboy::library::{self, Platform};
+
+    let _turn = ONE_CORE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(core_path) = std::env::var_os("OMNIBOY_TEST_3DS_CORE").map(PathBuf::from) else {
+        eprintln!("OMNIBOY_TEST_3DS_CORE is not set, skipping");
+        return;
+    };
+    let dir = std::env::temp_dir().join("omniboy-3ds-test");
+    std::fs::create_dir_all(dir.join("saves")).unwrap();
+    let file = dir.join("omniboy-test.3dsx");
+    std::fs::write(&file, tiny_3d_program()).unwrap();
+    let head = library::read_game(&file).unwrap();
+    let info = library::identify(&head, Some(&file));
+    assert_eq!(info.platform, Platform::DualScreen3D);
+    assert!(!info.locked);
+
+    let mut core = Core::start(&core_path, head, &file, &dir).unwrap();
+    assert!(!core.uses_gl());
+    for _ in 0..30 {
+        core.run_frame();
+    }
+    core.with_frame(|pixels, w, h| {
+        assert_eq!((w, h), (400, 480), "two screens, one above the other");
+        assert_eq!(pixels.len(), w * h);
+        // The right way up and the colours in order: the upper screen
+        // red, the narrower lower one blue.
+        let at = |x: usize, y: usize| pixels[y * w + x] & 0xFFFFFF;
+        assert_eq!(at(0, 0), 0xFF0000, "top left");
+        assert_eq!(at(399, 239), 0xFF0000);
+        assert_eq!(at(200, 240), 0x0000FF);
+        assert_eq!(at(200, 479), 0x0000FF);
+        assert_ne!(at(0, 479), 0x0000FF, "beside the lower screen");
+    });
+    assert!(core.fps > 59.0 && core.fps < 60.5, "{} fps", core.fps);
+    core.set_touch(Some((0.5, 0.75)));
+    core.set_buttons(1 << omniboy::retro::pad::X);
+    core.set_stick(1 << omniboy::retro::pad::UP | 1 << omniboy::retro::pad::LEFT);
+    for _ in 0..5 {
+        core.run_frame();
+    }
+}

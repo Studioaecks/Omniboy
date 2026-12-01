@@ -23,6 +23,19 @@ screen. Their bedroom PC is not built in: show it to Omniboy once with
 **Teach the PC**, described below. This is new and has not been tried with
 a real game yet.
 
+Games for the 3D dual-screen handheld (`.3ds`, `.cci`, `.cxi` files: X, Y,
+Omega Ruby, Alpha Sapphire, Sun, Moon, Ultra Sun, Ultra Moon and any other)
+start too, drawn with the graphics card. This is the newest part and has
+only been tried with a small test program, not with a real game. Two
+limits for now:
+
+- The file must be a **decrypted** copy of your own cartridge. A copy
+  straight off the cartridge is still encrypted, and Omniboy says so
+  instead of starting it. Omniboy holds no console keys and takes none
+  from other programs.
+- These games have no bedroom PC in Omniboy yet, and Teach the PC is not
+  offered for them: the core does not yet show Omniboy the game's memory.
+
 Any other Game Boy, Color or Advance game runs too, without the PC. More
 games follow by adding small profile files, see [profiles](profiles).
 
@@ -58,7 +71,10 @@ names are used only to say which cartridges Omniboy is compatible with.
    (`mgba_libretro.dll` on Windows, `.so` on Linux, `.dylib` on macOS).
    Release packages include it. If you build Omniboy yourself, get the core
    from the libretro project or build it from the mGBA source. Dual-screen
-   games use the DeSmuME core (`desmume_libretro`) from the same folder.
+   games use the DeSmuME core (`desmume_libretro`) from the same folder,
+   and games for the 3D handheld the Azahar core (`azahar_libretro`). That
+   one wants a graphics card with OpenGL 4.3; without it the game is drawn
+   by the processor alone, which is slow.
 3. Put your game files in the `games` folder beside the program and start
    Omniboy. Pick a game from the list with the arrow keys and Enter. You
    can also drop a game file onto the window from anywhere. Omniboy starts
@@ -71,16 +87,16 @@ copies it in on first start and never changes your original.
 
 | Input | Does |
 | --- | --- |
-| Arrow keys or W A S D | Move |
+| Arrow keys or W A S D | Move (the Circle Pad, in games for the 3D handheld) |
 | Enter / Backspace | A (accept) / B (back) |
-| X / Y | X / Y, in dual-screen games |
+| X / Y | X / Y, in dual-screen and 3D games |
 | Q / E | L / R shoulder buttons |
 | Left Shift / Right Shift | Select / Start |
 | Esc | Omniboy menu: back to game, save and quit, power off |
 | F11 | Fullscreen on or off |
 | Left click / right click | A / B |
 | Hold left button and drag | Move in the direction you drag |
-| Left button on the lower screen | The pen, in dual-screen games (right click is still B) |
+| Left button on the lower screen | The pen, in dual-screen and 3D games (right click is still B) |
 | Controller | Bottom face button is A, right one is B, D-pad or left stick moves, Start and Select as labelled. Start and Select together open the Omniboy menu. |
 
 **Typing names.** When the game asks for a name, type it on the keyboard and

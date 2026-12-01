@@ -91,6 +91,20 @@ jobs:
           curl -fsSL "https://buildbot.libretro.com/nightly/$url" -o ds-core.zip
           unzip -o ds-core.zip -d package/cores
 
+      # The Azahar core (GPL-2.0-or-later) runs the games of the 3D
+      # dual-screen handheld.
+      - name: Add the Azahar core
+        shell: bash
+        continue-on-error: true
+        run: |
+          case "${{ runner.os }}" in
+            Windows) url=windows/x86_64/latest/azahar_libretro.dll.zip ;;
+            Linux)   url=linux/x86_64/latest/azahar_libretro.so.zip ;;
+            macOS)   url=apple/osx/arm64/latest/azahar_libretro.dylib.zip ;;
+          esac
+          curl -fsSL "https://buildbot.libretro.com/nightly/$url" -o 3ds-core.zip
+          unzip -o 3ds-core.zip -d package/cores
+
       - name: Note where the cores come from
         shell: bash
         run: |
@@ -106,6 +120,12 @@ jobs:
           version 2 or later.
             Source code: https://github.com/libretro/desmume
             Licence:     https://www.gnu.org/licenses/old-licenses/gpl-2.0.html
+
+          azahar_libretro: the Azahar core, GNU General Public License,
+          version 2 or later. Present only where the libretro project
+          builds it.
+            Source code: https://github.com/azahar-emu/azahar
+            Licence:     https://www.gnu.org/licenses/old-licenses/gpl-2.0.html
           EOF
 
       # The cores that go into the package are loaded for real, on every
@@ -120,6 +140,10 @@ jobs:
           for core in package/cores/desmume_libretro.*; do
             [ -f "$core" ] && export OMNIBOY_TEST_DS_CORE="$here/$core"
           done
+          for core in package/cores/azahar_libretro.*; do
+            [ -f "$core" ] && export OMNIBOY_TEST_3DS_CORE="$here/$core"
+          done
+          echo "3D dual-screen core: ${OMNIBOY_TEST_3DS_CORE:-none}"
           echo "Game Boy core: ${OMNIBOY_TEST_CORE:-none}"
           echo "Dual-screen core: ${OMNIBOY_TEST_DS_CORE:-none}"
           cargo test --test core_loop
