@@ -44,7 +44,11 @@ Two rules hold for every version:
       with a real game).
 - Typing names in the Advance games: set aside. The games' own letter grid
   works well with the keys, so this waits until someone asks for it.
-- Profiles for other languages of every supported game.
+- [x] "Teach the PC": the player shows Omniboy the bedroom PC in a game,
+      language or revision it has no profile for, and Omniboy learns it (not
+      yet tried with a real game).
+- Built-in profiles for other languages of every supported game. These
+  need a real dump of each to check against.
 - [x] Windows: a guided setup that creates a dedicated Omniboy account whose
       "desktop" is the game, with a way out on Ctrl+Shift+Delete and a
       one-step removal (the scripts run in CI; not yet tried by a person).

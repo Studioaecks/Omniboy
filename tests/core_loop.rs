@@ -267,3 +267,71 @@ fn the_cartridge_clock_travels_with_the_save() {
     assert_eq!(after.len(), save.len());
     assert_eq!(after[100], 0x5A);
 }
+
+/// Teaching against a real core: the six moments are staged by writing the
+/// working memory of the idle test program, the way a game would change it.
+#[test]
+fn a_lesson_learns_the_pc_from_a_real_cores_memory() {
+    use omniboy::library::{self, Platform};
+    use omniboy::teach::{self, Lesson, STEPS};
+
+    let _turn = ONE_CORE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(core_path) = std::env::var_os("OMNIBOY_TEST_CORE").map(PathBuf::from) else {
+        eprintln!("OMNIBOY_TEST_CORE is not set, skipping");
+        return;
+    };
+    let dir = std::env::temp_dir();
+    let rom = tiny_game();
+    let info = library::identify(&rom, None);
+    assert_eq!(info.platform, Platform::GameBoy);
+    let mut core = Core::start(&core_path, rom, &dir.join("omniboy-teach.gb"), &dir).unwrap();
+    for _ in 0..120 {
+        core.run_frame();
+    }
+
+    // Addresses the test program leaves alone.
+    const ROOM: u32 = 0xD100;
+    const SWITCH: u32 = 0xD200;
+    const PLACE: u32 = 0xD300;
+    const TICKS: u32 = 0xD400;
+    // Each moment: room, switch byte, where the player stands.
+    let moments: [(u8, u8, u8); 6] = [
+        (5, 0x00, 1), // at the PC, off
+        (5, 0x21, 1), // PC on
+        (5, 0x00, 4), // a few steps away
+        (5, 0x01, 4), // the game's menu
+        (6, 0x00, 9), // outside
+        (5, 0x21, 1), // PC on again
+    ];
+    let mut lesson = Lesson::new(&info.platform);
+    let mut ticks = 0u8;
+    for (step, (room, switch, place)) in moments.into_iter().enumerate() {
+        assert_eq!(lesson.step(), step);
+        assert!(core.write(ROOM, room));
+        assert!(core.write(SWITCH, switch));
+        assert!(core.write(PLACE, place));
+        core.run_frame();
+        lesson.press(&|a| core.read(a));
+        loop {
+            ticks = ticks.wrapping_add(1);
+            core.write(TICKS, ticks);
+            core.run_frame();
+            if lesson.frame(&|a| core.read(a)) {
+                break;
+            }
+        }
+    }
+    assert_eq!(lesson.step(), STEPS.len());
+    let conditions = lesson.conditions().expect("the PC can be told apart");
+    let addrs: Vec<u32> = conditions.iter().map(|c| c.addr).collect();
+    assert_eq!(addrs, [ROOM, SWITCH]);
+    assert_eq!(conditions[1].mask, Some(0x20));
+
+    let profile = Profile::parse(&teach::profile_text(&info, &conditions)).unwrap();
+    assert!(profile.pc_on.holds(&|a| core.read(a)), "PC on in the room");
+    core.write(ROOM, 6);
+    assert!(!profile.pc_on.holds(&|a| core.read(a)), "another room");
+    core.write(ROOM, 5);
+    core.write(SWITCH, 0x01);
+    assert!(!profile.pc_on.holds(&|a| core.read(a)), "PC off");
+}
