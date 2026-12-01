@@ -27,6 +27,8 @@ impl Gamepads {
             let map = [
                 (Button::South, pad::A),
                 (Button::East, pad::B),
+                (Button::North, pad::X),
+                (Button::West, pad::Y),
                 (Button::Start, pad::START),
                 (Button::Select, pad::SELECT),
                 (Button::DPadUp, pad::UP),

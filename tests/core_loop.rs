@@ -311,12 +311,12 @@ fn a_lesson_learns_the_pc_from_a_real_cores_memory() {
         assert!(core.write(SWITCH, switch));
         assert!(core.write(PLACE, place));
         core.run_frame();
-        lesson.press(&|a| core.read(a));
+        lesson.press(&|a, n| core.read_range(a, n));
         loop {
             ticks = ticks.wrapping_add(1);
             core.write(TICKS, ticks);
             core.run_frame();
-            if lesson.frame(&|a| core.read(a)) {
+            if lesson.frame(&|a, n| core.read_range(a, n)) {
                 break;
             }
         }
@@ -334,4 +334,104 @@ fn a_lesson_learns_the_pc_from_a_real_cores_memory() {
     core.write(ROOM, 5);
     core.write(SWITCH, 0x01);
     assert!(!profile.pc_on.holds(&|a| core.read(a)), "PC off");
+}
+
+/// A dual-screen program: the main processor stores 0x5A at 0x02100000
+/// and idles, the second processor idles. Five original instructions and
+/// a header. The header's logo area is left empty.
+fn tiny_dual_screen_game() -> Vec<u8> {
+    let mut rom = vec![0u8; 0x4400];
+    rom[..12].copy_from_slice(b"OMNIBOY TEST");
+    rom[12..16].copy_from_slice(b"OMNT");
+    let word =
+        |rom: &mut Vec<u8>, at: usize, v: u32| rom[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    // Main processor: where its program is in the file, where it starts,
+    // where it is loaded, how long it is.
+    word(&mut rom, 0x20, 0x4000);
+    word(&mut rom, 0x24, 0x0200_0000);
+    word(&mut rom, 0x28, 0x0200_0000);
+    word(&mut rom, 0x2C, 20);
+    // Second processor.
+    word(&mut rom, 0x30, 0x4200);
+    word(&mut rom, 0x34, 0x0238_0000);
+    word(&mut rom, 0x38, 0x0238_0000);
+    word(&mut rom, 0x3C, 4);
+    word(&mut rom, 0x80, 0x4400);
+    word(&mut rom, 0x84, 0x4000);
+    rom[0x15C] = 0x56;
+    rom[0x15D] = 0xCF;
+    let mut crc: u16 = 0xFFFF;
+    for &b in &rom[..0x15E] {
+        crc ^= b as u16;
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xA001
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    rom[0x15E..0x160].copy_from_slice(&crc.to_le_bytes());
+    let program: [u32; 5] = [
+        0xE59F_0008, // ldr  r0, [pc, #8]   the address below
+        0xE3A0_105A, // mov  r1, #0x5A
+        0xE5C0_1000, // strb r1, [r0]
+        0xEAFF_FFFE, // b    .
+        0x0210_0000,
+    ];
+    for (i, w) in program.into_iter().enumerate() {
+        word(&mut rom, 0x4000 + 4 * i, w);
+    }
+    word(&mut rom, 0x4200, 0xEAFF_FFFE); // b .
+    rom
+}
+
+/// Needs a DeSmuME libretro core: point OMNIBOY_TEST_DS_CORE at one.
+#[test]
+fn a_dual_screen_game_runs_and_its_memory_is_read_at_its_own_addresses() {
+    use omniboy::library::{self, Platform};
+
+    let _turn = ONE_CORE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(core_path) = std::env::var_os("OMNIBOY_TEST_DS_CORE").map(PathBuf::from) else {
+        eprintln!("OMNIBOY_TEST_DS_CORE is not set, skipping");
+        return;
+    };
+    let rom = tiny_dual_screen_game();
+    let info = library::identify(&rom, None);
+    assert_eq!(info.platform, Platform::DualScreen);
+    assert_eq!(info.title.as_deref(), Some("OMNIBOY TESTOMNT"));
+
+    // This core reads the game from its file.
+    let dir = std::env::temp_dir().join("omniboy-ds-test");
+    std::fs::create_dir_all(dir.join("saves")).unwrap();
+    let file = dir.join("omniboy-test.nds");
+    std::fs::write(&file, &rom).unwrap();
+    let mut core = Core::start(&core_path, rom, &file, &dir).unwrap();
+    core.set_ram_address(0x0200_0000);
+    for _ in 0..30 {
+        core.run_frame();
+    }
+    core.with_frame(|pixels, w, h| {
+        assert_eq!((w, h), (256, 384), "two screens, one above the other");
+        assert_eq!(pixels.len(), w * h);
+    });
+    assert!(core.fps > 59.0 && core.fps < 60.5, "{} fps", core.fps);
+
+    // The program itself sits where it was loaded, and what it stored is
+    // where it stored it.
+    assert_eq!(core.read_range(0x0200_0000, 4), [0x08, 0x00, 0x9F, 0xE5]);
+    assert_eq!(core.read(0x0210_0000), Some(0x5A));
+    assert_eq!(core.read(0x0210_0001), Some(0x00));
+    assert!(core.write(0x0210_0001, 0x77));
+    assert_eq!(core.read_range(0x0210_0000, 2), [0x5A, 0x77]);
+    assert_eq!(core.read(0x0240_0000), None, "past the end of memory");
+
+    // A pen on the lower screen and the extra buttons are taken.
+    core.set_touch(Some((0.5, 0.75)));
+    core.set_buttons(1 << omniboy::retro::pad::X | 1 << omniboy::retro::pad::Y);
+    for _ in 0..5 {
+        core.run_frame();
+    }
+    core.set_touch(None);
+    core.run_frame();
 }

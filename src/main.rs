@@ -80,6 +80,8 @@ Keys: arrows or WASD move, Enter is A, Backspace is B, left Shift is
 Select, right Shift is Start, Esc opens the Omniboy menu, F11 switches
 fullscreen. On a naming screen, just type the name and press Enter.
 Mouse: left click is A, right click is B, hold left and drag to move.
+Dual-screen games: X and Y are X and Y, Q and E are L and R, and the
+left mouse button is the pen on the lower screen.
 Controller: bottom face button is A, right one is B, Start and Select as
 labelled. Start and Select together open the Omniboy menu.
 ";
@@ -119,7 +121,7 @@ fn list_games(folder: &Path, recent: &[PathBuf]) -> Vec<PathBuf> {
         p.extension()
             .and_then(|e| e.to_str())
             .map(|e| e.to_ascii_lowercase())
-            .is_some_and(|e| matches!(e.as_str(), "gb" | "gbc" | "sgb" | "gba"))
+            .is_some_and(|e| matches!(e.as_str(), "gb" | "gbc" | "sgb" | "gba" | "nds"))
     };
     let mut games: Vec<PathBuf> = std::fs::read_dir(folder)
         .into_iter()
@@ -229,11 +231,13 @@ impl Places {
         }
     }
 
-    fn find_core(&self, name: &str, chosen: Option<&Path>) -> Result<PathBuf> {
+    /// Finds the core called `name`. `--core` and the environment variable
+    /// `env` each name a core file to use instead.
+    fn find_core(&self, name: &str, env: &str, chosen: Option<&Path>) -> Result<PathBuf> {
         if let Some(p) = chosen {
             return Ok(p.to_path_buf());
         }
-        if let Some(p) = std::env::var_os("OMNIBOY_CORE") {
+        if let Some(p) = std::env::var_os(env) {
             return Ok(p.into());
         }
         let file = retro::core_file_name(name);
@@ -298,7 +302,7 @@ impl Session {
         }
         let info = library::identify(&rom, Some(game));
         if info.platform == Platform::Unknown {
-            bail!("that does not look like a Game Boy or Game Boy Advance game");
+            bail!("that does not look like a game Omniboy can play");
         }
         let mut profiles = Profile::built_in();
         let built_in = profiles.len();
@@ -316,8 +320,18 @@ impl Session {
         };
         let profile = found.map(|(p, _)| p.clone());
 
-        let core_path = places.find_core("mgba", core_override)?;
+        let dual = info.platform == Platform::DualScreen;
+        let core_path = if dual {
+            places.find_core("desmume", "OMNIBOY_DS_CORE", core_override)?
+        } else {
+            places.find_core("mgba", "OMNIBOY_CORE", core_override)?
+        };
         let mut core = Core::start(&core_path, rom, game, &places.data)?;
+        if dual {
+            // This core publishes no memory map. The game sees its main
+            // memory from this address on.
+            core.set_ram_address(0x0200_0000);
+        }
 
         let stem = game
             .file_stem()
@@ -493,6 +507,24 @@ impl Mouse {
         self.direction
             | if self.click > 0 { 1 << pad::A } else { 0 }
             | if self.right { 1 << pad::B } else { 0 }
+    }
+
+    /// On a game with a touch screen the left button is the pen, so only
+    /// the right button stays a game button.
+    fn buttons_beside_pen(&self) -> u16 {
+        if self.right { 1 << pad::B } else { 0 }
+    }
+
+    /// Where the pen touches the game picture, when the left button is
+    /// down on the lower screen. `picture` is the picture's place in the
+    /// window as (left, top, width, height). The answer is a fraction of
+    /// the whole picture, both screens together.
+    fn pen(&self, picture: (f64, f64, f64, f64)) -> Option<(f64, f64)> {
+        self.origin?;
+        let (left, top, width, height) = picture;
+        let x = (self.at.0 - left) / width;
+        let y = (self.at.1 - top) / height;
+        ((0.0..1.0).contains(&x) && (0.5..1.0).contains(&y)).then_some((x, y))
     }
 
     /// Call once per emulated frame.
@@ -761,7 +793,20 @@ impl App {
             Screen::NeedGame | Screen::Menu { .. } | Screen::Choosing { .. } => {}
             Screen::Playing => {
                 let injected = self.session.as_mut().and_then(|s| s.typist_step());
-                let held = self.keys | self.pad_keys | self.mouse.buttons();
+                let dual = self
+                    .session
+                    .as_ref()
+                    .is_some_and(|s| s.info.platform == Platform::DualScreen);
+                let mouse = if dual {
+                    let pen = self.picture().and_then(|p| self.mouse.pen(p));
+                    if let Some(s) = self.session.as_mut() {
+                        s.core.set_touch(pen);
+                    }
+                    self.mouse.buttons_beside_pen()
+                } else {
+                    self.mouse.buttons()
+                };
+                let held = self.keys | self.pad_keys | mouse;
                 self.muted &= held;
                 let tapped = match self.auto_tap.front_mut() {
                     Some((buttons, frames)) => {
@@ -780,7 +825,7 @@ impl App {
                     return;
                 };
                 if let Some(lesson) = self.lesson.as_mut()
-                    && lesson.frame(&|addr| s.core.read(addr))
+                    && lesson.frame(&|addr, len| s.core.read_range(addr, len))
                     && lesson.is_done()
                 {
                     self.finish_lesson();
@@ -1000,6 +1045,15 @@ impl App {
         self.screen = Screen::Returning { frame: 0 };
     }
 
+    /// Where the game picture is in the window, in window pixels, as
+    /// (left, top, width, height).
+    fn picture(&self) -> Option<(f64, f64, f64, f64)> {
+        let size = self.gfx.as_ref()?.window.inner_size();
+        let (fw, fh) = self.session.as_ref()?.core.with_frame(|_, w, h| (w, h));
+        let (x, y, w, h) = ui::picture_rect(size.width as usize, size.height as usize, fw, fh)?;
+        Some((x as f64, y as f64, w as f64, h as f64))
+    }
+
     /// True when the menu should offer to teach this game's PC.
     fn teachable(&self) -> bool {
         self.lesson.is_none() && self.session.as_ref().is_some_and(|s| s.teachable)
@@ -1097,6 +1151,8 @@ impl App {
             KeyCode::KeyD => Some(pad::RIGHT),
             KeyCode::ShiftLeft => Some(pad::SELECT),
             KeyCode::ShiftRight => Some(pad::START),
+            KeyCode::KeyX => Some(pad::X),
+            KeyCode::KeyY => Some(pad::Y),
             KeyCode::KeyQ => Some(pad::L),
             KeyCode::KeyE => Some(pad::R),
             _ => None,
@@ -1168,7 +1224,7 @@ impl App {
             }
             Screen::Playing if code == KeyCode::F9 => {
                 if let (Some(lesson), Some(s)) = (self.lesson.as_mut(), self.session.as_ref()) {
-                    lesson.press(&|addr| s.core.read(addr));
+                    lesson.press(&|addr, len| s.core.read_range(addr, len));
                 }
             }
             Screen::Playing if code == KeyCode::Escape => {

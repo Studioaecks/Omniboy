@@ -18,6 +18,7 @@ use std::sync::Mutex;
 /// Button numbers of the standard libretro pad.
 pub mod pad {
     pub const B: u32 = 0;
+    pub const Y: u32 = 1;
     pub const SELECT: u32 = 2;
     pub const START: u32 = 3;
     pub const UP: u32 = 4;
@@ -25,6 +26,7 @@ pub mod pad {
     pub const LEFT: u32 = 6;
     pub const RIGHT: u32 = 7;
     pub const A: u32 = 8;
+    pub const X: u32 = 9;
     pub const L: u32 = 10;
     pub const R: u32 = 11;
 
@@ -32,6 +34,8 @@ pub mod pad {
         Some(match name.to_ascii_lowercase().as_str() {
             "a" => A,
             "b" => B,
+            "x" => X,
+            "y" => Y,
             "start" => START,
             "select" => SELECT,
             "up" => UP,
@@ -49,6 +53,7 @@ const ENV_GET_CAN_DUPE: c_uint = 3;
 const ENV_GET_SYSTEM_DIRECTORY: c_uint = 9;
 const ENV_SET_PIXEL_FORMAT: c_uint = 10;
 const ENV_GET_VARIABLE: c_uint = 15;
+const ENV_GET_LOG_INTERFACE: c_uint = 27;
 const ENV_GET_SAVE_DIRECTORY: c_uint = 31;
 const ENV_SET_MEMORY_MAPS: c_uint = 36;
 /// Memory map flag: the core never changes this block, and nobody may.
@@ -56,6 +61,11 @@ const MEMDESC_CONST: u64 = 1;
 const ENV_EXPERIMENTAL: c_uint = 0x10000;
 
 const DEVICE_JOYPAD: c_uint = 1;
+/// A finger or pen on a screen: where it is, and whether it touches.
+const DEVICE_POINTER: c_uint = 6;
+const POINTER_X: c_uint = 0;
+const POINTER_Y: c_uint = 1;
+const POINTER_PRESSED: c_uint = 2;
 const JOYPAD_MASK: c_uint = 256;
 
 const MEMORY_SAVE_RAM: c_uint = 0;
@@ -150,6 +160,9 @@ struct Shared {
     audio: Vec<i16>,
     /// Pressed buttons, one bit per `pad` number.
     buttons: u16,
+    /// Where the picture is being touched, if it is: each coordinate runs
+    /// from -0x7FFF at the left or top edge to 0x7FFF at the other.
+    touch: Option<(i16, i16)>,
     regions: Vec<Region>,
     system_dir: CString,
     save_dir: CString,
@@ -165,9 +178,15 @@ struct Variable {
 /// The few core options Omniboy sets. Every Game Boy game runs as on a
 /// Game Boy Color. Left to itself the core starts some games as on a Super
 /// Game Boy, at another speed and inside a picture frame.
-const CORE_OPTIONS: [(&CStr, &CStr); 2] = [
+///
+/// The dual-screen core is told to take touches as positions on the
+/// picture, and to use its faster way of running the game where it has one.
+const CORE_OPTIONS: [(&CStr, &CStr); 5] = [
     (c"mgba_gb_model", c"Game Boy Color"),
     (c"mgba_sgb_borders", c"OFF"),
+    (c"desmume_pointer_mouse", c"enabled"),
+    (c"desmume_pointer_type", c"touch"),
+    (c"desmume_cpu_mode", c"jit"),
 ];
 
 static SHARED: Mutex<Option<Shared>> = Mutex::new(None);
@@ -177,8 +196,20 @@ fn with_shared<R>(f: impl FnOnce(&mut Shared) -> R) -> Option<R> {
     guard.as_mut().map(f)
 }
 
+/// Where a core sends its log lines. Some cores call this without
+/// checking that the host gave them one, so Omniboy always does. The lines
+/// are dropped: the core passes a format and a varying list of values, of
+/// which only the fixed first two are declared here and none are read.
+unsafe extern "C" fn on_log(_level: c_uint, _format: *const c_char) {}
+
 unsafe extern "C" fn on_environment(cmd: c_uint, data: *mut c_void) -> bool {
     match cmd & !ENV_EXPERIMENTAL {
+        ENV_GET_LOG_INTERFACE => {
+            unsafe {
+                *(data as *mut unsafe extern "C" fn(c_uint, *const c_char)) = on_log;
+            }
+            true
+        }
         ENV_GET_CAN_DUPE => {
             unsafe { *(data as *mut bool) = true };
             true
@@ -305,6 +336,15 @@ unsafe extern "C" fn on_input_state(
     _index: c_uint,
     id: c_uint,
 ) -> i16 {
+    if port == 0 && device == DEVICE_POINTER {
+        let touch = with_shared(|s| s.touch).flatten();
+        return match (id, touch) {
+            (POINTER_X, Some((x, _))) => x,
+            (POINTER_Y, Some((_, y))) => y,
+            (POINTER_PRESSED, Some(_)) => 1,
+            _ => 0,
+        };
+    }
     if port != 0 || device != DEVICE_JOYPAD {
         return 0;
     }
@@ -334,6 +374,9 @@ pub struct Core {
     api: Api,
     pub fps: f64,
     pub sample_rate: f64,
+    /// For a core that publishes no memory map: the address the game sees
+    /// its working memory at.
+    ram_at: u32,
     // Kept alive for as long as the core may read them.
     _rom: Vec<u8>,
     _rom_path: CString,
@@ -359,9 +402,12 @@ impl Core {
                 height: 0,
                 audio: Vec::new(),
                 buttons: 0,
+                touch: None,
                 regions: Vec::new(),
-                system_dir: dir.clone(),
-                save_dir: dir,
+                system_dir: dir,
+                // Cores that write their own save files put them with the
+                // saves Omniboy writes.
+                save_dir: CString::new(data_dir.join("saves").to_string_lossy().as_bytes())?,
             });
         }
         let started = unsafe { Self::start_inner(core_path, rom, rom_path) };
@@ -454,6 +500,7 @@ impl Core {
                 } else {
                     48000.0
                 },
+                ram_at: 0xC000,
                 _rom: rom,
                 _rom_path: rom_path_c,
                 _lib: lib,
@@ -464,6 +511,20 @@ impl Core {
     /// Sets which buttons are held, as a bit per `pad` number.
     pub fn set_buttons(&mut self, buttons: u16) {
         with_shared(|s| s.buttons = buttons);
+    }
+
+    /// Touches the picture at a place, or lifts the pen with None. Each
+    /// coordinate runs from 0.0 at the left or top edge of the whole
+    /// picture to 1.0 at the other.
+    pub fn set_touch(&mut self, at: Option<(f64, f64)>) {
+        let scale = |v: f64| ((v.clamp(0.0, 1.0) * 2.0 - 1.0) * 32767.0) as i16;
+        with_shared(|s| s.touch = at.map(|(x, y)| (scale(x), scale(y))));
+    }
+
+    /// Says where the game sees its working memory, for a core that
+    /// publishes no memory map of its own.
+    pub fn set_ram_address(&mut self, addr: u32) {
+        self.ram_at = addr;
     }
 
     /// Emulates one video frame.
@@ -542,8 +603,9 @@ impl Core {
     /// itself uses (for Game Boy, the 16-bit bus address).
     ///
     /// Cores that publish a memory map are read through it. For cores that
-    /// do not, Game Boy working memory (0xC000..=0xDFFF) is read from the
-    /// plain system memory block. Anything else returns None.
+    /// do not, the plain system memory block is read, taken to start at
+    /// the address given to `set_ram_address` (Game Boy working memory at
+    /// 0xC000 unless told otherwise). Anything else returns None.
     pub fn read(&self, addr: u32) -> Option<u8> {
         let addr = addr as usize;
         let region = with_shared(|s| {
@@ -558,10 +620,46 @@ impl Core {
             // `self` existing means a game is loaded.
             return Some(unsafe { *((r.base + (addr - r.start)) as *const u8) });
         }
-        if (0xC000..=0xDFFF).contains(&addr) {
-            return self.system_ram().get(addr - 0xC000).copied();
+        let ram_at = self.ram_at as usize;
+        if addr >= ram_at {
+            return self.system_ram().get(addr - ram_at).copied();
         }
         None
+    }
+
+    /// Reads a stretch of the console's memory in one go. Bytes that
+    /// cannot be read come back as zero.
+    pub fn read_range(&self, start: u32, len: u32) -> Vec<u8> {
+        let (start, len) = (start as usize, len as usize);
+        let regions = with_shared(|s| s.regions.clone()).unwrap_or_default();
+        let mut out = vec![0; len];
+        if regions.is_empty() {
+            if let Some(from) = start.checked_sub(self.ram_at as usize) {
+                let ram = self.system_ram();
+                let from = from.min(ram.len());
+                let n = len.min(ram.len() - from);
+                out[..n].copy_from_slice(&ram[from..from + n]);
+            }
+            return out;
+        }
+        // The stretch may run across several blocks of the core's map.
+        let mut done = 0;
+        while done < len {
+            let addr = start + done;
+            let Some(r) = regions
+                .iter()
+                .find(|r| addr >= r.start && addr - r.start < r.len)
+            else {
+                done += 1;
+                continue;
+            };
+            let n = (len - done).min(r.len - (addr - r.start));
+            let src =
+                unsafe { std::slice::from_raw_parts((r.base + (addr - r.start)) as *const u8, n) };
+            out[done..done + n].copy_from_slice(src);
+            done += n;
+        }
+        out
     }
 
     /// Writes one byte of the console's memory by the address the game
@@ -581,7 +679,18 @@ impl Core {
                 unsafe { *((r.base + (addr - r.start)) as *mut u8) = value };
                 true
             }
-            _ => false,
+            Some(_) => false,
+            None => {
+                let ram_at = self.ram_at as usize;
+                let ram = self.memory_mut(MEMORY_SYSTEM_RAM);
+                match addr.checked_sub(ram_at).and_then(|i| ram.get_mut(i)) {
+                    Some(byte) => {
+                        *byte = value;
+                        true
+                    }
+                    None => false,
+                }
+            }
         }
     }
 }
