@@ -65,9 +65,11 @@ Two rules hold for every version:
 - [x] A second core for dual-screen handhelds: `.nds` games run with both
       screens, the mouse as the pen, and Teach the PC (brought forward at
       Alex's request; not yet tried with a real game).
-- Games for the 3D handheld that followed. They need a core that draws
-  with the graphics card, which Omniboy's window cannot host yet. Only
-  decrypted dumps of the player's own cartridges; no console keys.
+- [x] Cores that draw with the graphics card: Omniboy lends them an
+      OpenGL context and reads the picture back (tried with the dual-screen
+      core's OpenGL mode, `OMNIBOY_DS_OPENGL=1`).
+- Games for the 3D handheld that followed, on top of that. Only decrypted
+  dumps of the player's own cartridges; no console keys.
 
 ## v3.0: Omniboy on a drive
 

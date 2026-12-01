@@ -336,9 +336,10 @@ fn a_lesson_learns_the_pc_from_a_real_cores_memory() {
     assert!(!profile.pc_on.holds(&|a| core.read(a)), "PC off");
 }
 
-/// A dual-screen program: the main processor stores 0x5A at 0x02100000
-/// and idles, the second processor idles. Five original instructions and
-/// a header. The header's logo area is left empty.
+/// A dual-screen program: the main processor paints the top 24 rows of the
+/// upper screen red, stores 0x5A at 0x02100000 and idles; the second
+/// processor idles. Nineteen original instructions and a header. The
+/// header's logo area is left empty.
 fn tiny_dual_screen_game() -> Vec<u8> {
     let mut rom = vec![0u8; 0x4400];
     rom[..12].copy_from_slice(b"OMNIBOY TEST");
@@ -350,7 +351,7 @@ fn tiny_dual_screen_game() -> Vec<u8> {
     word(&mut rom, 0x20, 0x4000);
     word(&mut rom, 0x24, 0x0200_0000);
     word(&mut rom, 0x28, 0x0200_0000);
-    word(&mut rom, 0x2C, 20);
+    word(&mut rom, 0x2C, 84);
     // Second processor.
     word(&mut rom, 0x30, 0x4200);
     word(&mut rom, 0x34, 0x0238_0000);
@@ -372,12 +373,29 @@ fn tiny_dual_screen_game() -> Vec<u8> {
         }
     }
     rom[0x15E..0x160].copy_from_slice(&crc.to_le_bytes());
-    let program: [u32; 5] = [
-        0xE59F_0008, // ldr  r0, [pc, #8]   the address below
+    // Assembled from these lines; the comments are the source.
+    let program: [u32; 21] = [
+        0xE3A0_0301, // mov  r0, #0x04000000      the hardware registers
+        0xE59F_1040, // ldr  r1, =0x8003          screens on, main one on top
+        0xE280_2C03, // add  r2, r0, #0x300
+        0xE582_1004, // str  r1, [r2, #4]
+        0xE3A0_1080, // mov  r1, #0x80            video memory block A on
+        0xE280_2D09, // add  r2, r0, #0x240
+        0xE5C2_1000, // strb r1, [r2]
+        0xE3A0_1802, // mov  r1, #0x20000         show block A as a picture
+        0xE580_1000, // str  r1, [r0]
+        0xE3A0_251A, // mov  r2, #0x06800000      block A
+        0xE59F_1020, // ldr  r1, =0x801F          red
+        0xE3A0_3B06, // mov  r3, #0x1800          24 rows of 256
+        0xE0C2_10B2, // strh r1, [r2], #2
+        0xE253_3001, // subs r3, r3, #1
+        0x1AFF_FFFC, // bne  back to strh
+        0xE3A0_0621, // mov  r0, #0x02100000
         0xE3A0_105A, // mov  r1, #0x5A
         0xE5C0_1000, // strb r1, [r0]
         0xEAFF_FFFE, // b    .
-        0x0210_0000,
+        0x0000_8003,
+        0x0000_801F,
     ];
     for (i, w) in program.into_iter().enumerate() {
         word(&mut rom, 0x4000 + 4 * i, w);
@@ -414,12 +432,23 @@ fn a_dual_screen_game_runs_and_its_memory_is_read_at_its_own_addresses() {
     core.with_frame(|pixels, w, h| {
         assert_eq!((w, h), (256, 384), "two screens, one above the other");
         assert_eq!(pixels.len(), w * h);
+        // The picture is the right way up and its colours are in order:
+        // red rows at the very top, none further down.
+        assert_eq!(
+            pixels[0] & 0xF8F8F8,
+            0xF80000,
+            "top left: {:06x}",
+            pixels[0]
+        );
+        assert_eq!(pixels[23 * w + 255] & 0xF8F8F8, 0xF80000);
+        assert_ne!(pixels[24 * w] & 0xF8F8F8, 0xF80000);
+        assert_ne!(pixels[383 * w] & 0xF8F8F8, 0xF80000);
     });
     assert!(core.fps > 59.0 && core.fps < 60.5, "{} fps", core.fps);
 
     // The program itself sits where it was loaded, and what it stored is
     // where it stored it.
-    assert_eq!(core.read_range(0x0200_0000, 4), [0x08, 0x00, 0x9F, 0xE5]);
+    assert_eq!(core.read_range(0x0200_0000, 4), [0x01, 0x03, 0xA0, 0xE3]);
     assert_eq!(core.read(0x0210_0000), Some(0x5A));
     assert_eq!(core.read(0x0210_0001), Some(0x00));
     assert!(core.write(0x0210_0001, 0x77));

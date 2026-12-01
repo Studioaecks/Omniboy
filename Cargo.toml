@@ -11,6 +11,9 @@ anyhow = "1.0.105"
 cpal = { version = "0.18.2", optional = true }
 font8x8 = "0.3.1"
 gilrs = { version = "0.11.2", optional = true }
+glow = "0.16"
+glutin = "0.32"
+glutin-winit = "0.5"
 libloading = "0.9.1"
 serde = { version = "1.0.229", features = ["derive"] }
 sha1 = "0.11.0"

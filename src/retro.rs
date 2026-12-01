@@ -52,6 +52,7 @@ pub mod pad {
 const ENV_GET_CAN_DUPE: c_uint = 3;
 const ENV_GET_SYSTEM_DIRECTORY: c_uint = 9;
 const ENV_SET_PIXEL_FORMAT: c_uint = 10;
+const ENV_SET_HW_RENDER: c_uint = 14;
 const ENV_GET_VARIABLE: c_uint = 15;
 const ENV_GET_LOG_INTERFACE: c_uint = 27;
 const ENV_GET_SAVE_DIRECTORY: c_uint = 31;
@@ -142,6 +143,215 @@ struct Region {
     writable: bool,
 }
 
+/// What a core that draws with the graphics card asks the host for, and
+/// what the host hands back, in the libretro layout.
+#[repr(C)]
+struct HwRender {
+    context_type: c_uint,
+    context_reset: Option<unsafe extern "C" fn()>,
+    get_current_framebuffer: Option<unsafe extern "C" fn() -> usize>,
+    get_proc_address: Option<unsafe extern "C" fn(*const c_char) -> *const c_void>,
+    depth: bool,
+    stencil: bool,
+    bottom_left_origin: bool,
+    version_major: c_uint,
+    version_minor: c_uint,
+    cache_context: bool,
+    context_destroy: Option<unsafe extern "C" fn()>,
+    debug_context: bool,
+}
+
+/// The two kinds of context Omniboy can offer: desktop OpenGL, old style
+/// and core profile.
+const HW_OPENGL: c_uint = 1;
+const HW_OPENGL_CORE: c_uint = 3;
+/// In place of a picture, a core that drew with the graphics card passes
+/// this to say "it is in the framebuffer you gave me".
+const HW_FRAME_BUFFER_VALID: usize = usize::MAX;
+
+/// An OpenGL context somebody else made, for a core to draw with. The host
+/// program supplies it. Omniboy only ever uses it from one thread.
+pub trait GlHost {
+    fn make_current(&self);
+    /// The address of an OpenGL function by name, or null.
+    fn proc_address(&self, name: &CStr) -> *const c_void;
+}
+
+/// What a core asked for with its hardware rendering request.
+#[derive(Clone, Copy)]
+struct HwWanted {
+    depth: bool,
+    stencil: bool,
+    bottom_left_origin: bool,
+    reset: Option<unsafe extern "C" fn()>,
+    destroy: Option<unsafe extern "C" fn()>,
+}
+
+/// The framebuffer a core draws into, and the context it lives in.
+struct HwTarget {
+    host: Box<dyn GlHost>,
+    gl: glow::Context,
+    framebuffer: glow::NativeFramebuffer,
+    texture: glow::NativeTexture,
+    depth: Option<glow::NativeRenderbuffer>,
+    width: usize,
+    height: usize,
+    bottom_left_origin: bool,
+    /// Scratch space for reading a picture back.
+    bytes: Vec<u8>,
+}
+
+// The slot these live in is only touched from the thread that runs the core.
+unsafe impl Send for HwTarget {}
+
+impl HwTarget {
+    fn new(host: Box<dyn GlHost>, wanted: HwWanted, width: usize, height: usize) -> Result<Self> {
+        use glow::HasContext;
+        host.make_current();
+        unsafe {
+            let gl = glow::Context::from_loader_function_cstr(|name| host.proc_address(name));
+            let err = |e: String| anyhow!("OpenGL: {e}");
+            let framebuffer = gl.create_framebuffer().map_err(err)?;
+            let texture = gl.create_texture().map_err(err)?;
+            gl.bind_texture(glow::TEXTURE_2D, Some(texture));
+            gl.tex_image_2d(
+                glow::TEXTURE_2D,
+                0,
+                glow::RGBA8 as i32,
+                width as i32,
+                height as i32,
+                0,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelUnpackData::Slice(None),
+            );
+            gl.tex_parameter_i32(
+                glow::TEXTURE_2D,
+                glow::TEXTURE_MIN_FILTER,
+                glow::NEAREST as i32,
+            );
+            gl.tex_parameter_i32(
+                glow::TEXTURE_2D,
+                glow::TEXTURE_MAG_FILTER,
+                glow::NEAREST as i32,
+            );
+            gl.bind_texture(glow::TEXTURE_2D, None);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(framebuffer));
+            gl.framebuffer_texture_2d(
+                glow::FRAMEBUFFER,
+                glow::COLOR_ATTACHMENT0,
+                glow::TEXTURE_2D,
+                Some(texture),
+                0,
+            );
+            let depth = if wanted.depth {
+                let rb = gl.create_renderbuffer().map_err(err)?;
+                gl.bind_renderbuffer(glow::RENDERBUFFER, Some(rb));
+                let (format, attachment) = if wanted.stencil {
+                    (glow::DEPTH24_STENCIL8, glow::DEPTH_STENCIL_ATTACHMENT)
+                } else {
+                    (glow::DEPTH_COMPONENT24, glow::DEPTH_ATTACHMENT)
+                };
+                gl.renderbuffer_storage(glow::RENDERBUFFER, format, width as i32, height as i32);
+                gl.framebuffer_renderbuffer(
+                    glow::FRAMEBUFFER,
+                    attachment,
+                    glow::RENDERBUFFER,
+                    Some(rb),
+                );
+                gl.bind_renderbuffer(glow::RENDERBUFFER, None);
+                Some(rb)
+            } else {
+                None
+            };
+            let status = gl.check_framebuffer_status(glow::FRAMEBUFFER);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, None);
+            if status != glow::FRAMEBUFFER_COMPLETE {
+                bail!("OpenGL: the framebuffer for the core is not usable ({status:#x})");
+            }
+            Ok(HwTarget {
+                host,
+                gl,
+                framebuffer,
+                texture,
+                depth,
+                width,
+                height,
+                bottom_left_origin: wanted.bottom_left_origin,
+                bytes: Vec::new(),
+            })
+        }
+    }
+
+    /// Copies the picture the core drew into `frame` as 0x00RRGGBB rows,
+    /// top row first.
+    fn read_back(&mut self, w: usize, h: usize, frame: &mut Vec<u32>) {
+        use glow::HasContext;
+        let (w, h) = (w.min(self.width), h.min(self.height));
+        self.bytes.resize(w * h * 4, 0);
+        frame.resize(w * h, 0);
+        unsafe {
+            // The core may have left a buffer of its own bound as the place
+            // pixels are read into. Ours is plain memory, so it is set
+            // aside for the read and put back after.
+            let pack = self.gl.get_parameter_i32(glow::PIXEL_PACK_BUFFER_BINDING) as u32;
+            self.gl.bind_buffer(glow::PIXEL_PACK_BUFFER, None);
+            let reading = self.gl.get_parameter_i32(glow::READ_FRAMEBUFFER_BINDING) as u32;
+            self.gl
+                .bind_framebuffer(glow::READ_FRAMEBUFFER, Some(self.framebuffer));
+            self.gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1);
+            // OpenGL counts rows from the bottom. A core that draws
+            // "bottom left origin" has its first row there, so what is read
+            // comes out upside down for us and is flipped; a core that
+            // draws top-down has already put its top row at the bottom of
+            // the stretch it used.
+            self.gl.read_pixels(
+                0,
+                0,
+                w as i32,
+                h as i32,
+                glow::RGBA,
+                glow::UNSIGNED_BYTE,
+                glow::PixelPackData::Slice(Some(&mut self.bytes)),
+            );
+            self.gl.bind_framebuffer(
+                glow::READ_FRAMEBUFFER,
+                std::num::NonZeroU32::new(reading).map(glow::NativeFramebuffer),
+            );
+            self.gl.bind_buffer(
+                glow::PIXEL_PACK_BUFFER,
+                std::num::NonZeroU32::new(pack).map(glow::NativeBuffer),
+            );
+        }
+        for y in 0..h {
+            let src_row = if self.bottom_left_origin {
+                h - 1 - y
+            } else {
+                y
+            };
+            let src = &self.bytes[src_row * w * 4..(src_row + 1) * w * 4];
+            for (o, p) in frame[y * w..(y + 1) * w]
+                .iter_mut()
+                .zip(src.chunks_exact(4))
+            {
+                *o = (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32;
+            }
+        }
+    }
+
+    fn delete(&mut self) {
+        use glow::HasContext;
+        self.host.make_current();
+        unsafe {
+            self.gl.delete_framebuffer(self.framebuffer);
+            self.gl.delete_texture(self.texture);
+            if let Some(rb) = self.depth {
+                self.gl.delete_renderbuffer(rb);
+            }
+        }
+    }
+}
+
 type EnvironmentFn = unsafe extern "C" fn(c_uint, *mut c_void) -> bool;
 type VideoFn = unsafe extern "C" fn(*const c_void, c_uint, c_uint, usize);
 type AudioSampleFn = unsafe extern "C" fn(i16, i16);
@@ -166,6 +376,10 @@ struct Shared {
     regions: Vec<Region>,
     system_dir: CString,
     save_dir: CString,
+    /// True when the host program can supply an OpenGL context.
+    gl_offered: bool,
+    hw_wanted: Option<HwWanted>,
+    hw: Option<HwTarget>,
 }
 
 /// One core option: the core fills in `key` and asks for `value`.
@@ -189,6 +403,12 @@ const CORE_OPTIONS: [(&CStr, &CStr); 5] = [
     (c"desmume_cpu_mode", c"jit"),
 ];
 
+/// True when the player asked for the dual-screen core to draw with the
+/// graphics card, by setting OMNIBOY_DS_OPENGL.
+pub fn ds_opengl_wanted() -> bool {
+    std::env::var_os("OMNIBOY_DS_OPENGL").is_some()
+}
+
 static SHARED: Mutex<Option<Shared>> = Mutex::new(None);
 
 fn with_shared<R>(f: impl FnOnce(&mut Shared) -> R) -> Option<R> {
@@ -204,6 +424,31 @@ unsafe extern "C" fn on_log(_level: c_uint, _format: *const c_char) {}
 
 unsafe extern "C" fn on_environment(cmd: c_uint, data: *mut c_void) -> bool {
     match cmd & !ENV_EXPERIMENTAL {
+        ENV_SET_HW_RENDER => {
+            let ask = unsafe { &mut *(data as *mut HwRender) };
+            if !matches!(ask.context_type, HW_OPENGL | HW_OPENGL_CORE) {
+                return false;
+            }
+            let wanted = HwWanted {
+                depth: ask.depth,
+                stencil: ask.stencil,
+                bottom_left_origin: ask.bottom_left_origin,
+                reset: ask.context_reset,
+                destroy: ask.context_destroy,
+            };
+            let offered = with_shared(|s| {
+                if s.gl_offered {
+                    s.hw_wanted = Some(wanted);
+                }
+                s.gl_offered
+            })
+            .unwrap_or(false);
+            if offered {
+                ask.get_current_framebuffer = Some(on_get_framebuffer);
+                ask.get_proc_address = Some(on_get_proc_address);
+            }
+            offered
+        }
         ENV_GET_LOG_INTERFACE => {
             unsafe {
                 *(data as *mut unsafe extern "C" fn(c_uint, *const c_char)) = on_log;
@@ -237,6 +482,10 @@ unsafe extern "C" fn on_environment(cmd: c_uint, data: *mut c_void) -> bool {
                 return false;
             }
             let key = unsafe { CStr::from_ptr(var.key) };
+            if key == c"desmume_opengl_mode" && ds_opengl_wanted() {
+                var.value = c"enabled".as_ptr();
+                return true;
+            }
             match CORE_OPTIONS.iter().find(|(k, _)| *k == key) {
                 Some((_, value)) => {
                     var.value = value.as_ptr();
@@ -272,11 +521,38 @@ unsafe extern "C" fn on_environment(cmd: c_uint, data: *mut c_void) -> bool {
     }
 }
 
+/// The framebuffer a core that draws with the graphics card must draw into.
+unsafe extern "C" fn on_get_framebuffer() -> usize {
+    with_shared(|s| s.hw.as_ref().map(|t| t.framebuffer.0.get() as usize))
+        .flatten()
+        .unwrap_or(0)
+}
+
+unsafe extern "C" fn on_get_proc_address(name: *const c_char) -> *const c_void {
+    if name.is_null() {
+        return std::ptr::null();
+    }
+    let name = unsafe { CStr::from_ptr(name) };
+    with_shared(|s| s.hw.as_ref().map(|t| t.host.proc_address(name) as usize))
+        .flatten()
+        .unwrap_or(0) as *const c_void
+}
+
 unsafe extern "C" fn on_video(data: *const c_void, width: c_uint, height: c_uint, pitch: usize) {
     if data.is_null() {
         return; // The core repeated the previous frame.
     }
     let (w, h) = (width as usize, height as usize);
+    if data as usize == HW_FRAME_BUFFER_VALID {
+        with_shared(|s| {
+            if let Some(target) = s.hw.as_mut() {
+                target.read_back(w, h, &mut s.frame);
+                s.width = w.min(target.width);
+                s.height = h.min(target.height);
+            }
+        });
+        return;
+    }
     with_shared(|s| {
         s.width = w;
         s.height = h;
@@ -389,6 +665,19 @@ impl Core {
     ///
     /// `data_dir` is where the core may keep its own files.
     pub fn start(core_path: &Path, rom: Vec<u8>, rom_path: &Path, data_dir: &Path) -> Result<Core> {
+        Self::start_with_gl(core_path, rom, rom_path, data_dir, None)
+    }
+
+    /// Like `start`, for a host program that can lend the core an OpenGL
+    /// context. A core that draws with the graphics card gets it. Without
+    /// one, such a core is told no and may fall back to drawing by itself.
+    pub fn start_with_gl(
+        core_path: &Path,
+        rom: Vec<u8>,
+        rom_path: &Path,
+        data_dir: &Path,
+        gl: Option<Box<dyn GlHost>>,
+    ) -> Result<Core> {
         let dir = CString::new(data_dir.to_string_lossy().as_bytes())?;
         {
             let mut slot = SHARED.lock().unwrap_or_else(|e| e.into_inner());
@@ -408,16 +697,24 @@ impl Core {
                 // Cores that write their own save files put them with the
                 // saves Omniboy writes.
                 save_dir: CString::new(data_dir.join("saves").to_string_lossy().as_bytes())?,
+                gl_offered: gl.is_some(),
+                hw_wanted: None,
+                hw: None,
             });
         }
-        let started = unsafe { Self::start_inner(core_path, rom, rom_path) };
+        let started = unsafe { Self::start_inner(core_path, rom, rom_path, gl) };
         if started.is_err() {
             *SHARED.lock().unwrap_or_else(|e| e.into_inner()) = None;
         }
         started
     }
 
-    unsafe fn start_inner(core_path: &Path, rom: Vec<u8>, rom_path: &Path) -> Result<Core> {
+    unsafe fn start_inner(
+        core_path: &Path,
+        rom: Vec<u8>,
+        rom_path: &Path,
+        gl: Option<Box<dyn GlHost>>,
+    ) -> Result<Core> {
         unsafe {
             let lib = Library::new(core_path).with_context(|| {
                 format!("could not load the emulator core {}", core_path.display())
@@ -488,6 +785,27 @@ impl Core {
             }
             let mut av = AvInfo::default();
             (api.get_system_av_info)(&mut av);
+            // A core that asked to draw with the graphics card gets its
+            // framebuffer now, and is told the context is ready.
+            let wanted = with_shared(|s| s.hw_wanted).flatten();
+            if let (Some(wanted), Some(host)) = (wanted, gl) {
+                let g = &av.geometry;
+                let width = g.max_width.max(g.base_width).max(1) as usize;
+                let height = g.max_height.max(g.base_height).max(1) as usize;
+                match HwTarget::new(host, wanted, width, height) {
+                    Ok(target) => {
+                        with_shared(|s| s.hw = Some(target));
+                        if let Some(reset) = wanted.reset {
+                            reset();
+                        }
+                    }
+                    Err(e) => {
+                        (api.unload_game)();
+                        (api.deinit)();
+                        return Err(e);
+                    }
+                }
+            }
             Ok(Core {
                 api,
                 fps: if av.timing.fps > 1.0 {
@@ -513,6 +831,11 @@ impl Core {
         with_shared(|s| s.buttons = buttons);
     }
 
+    /// True when the running core draws with the graphics card.
+    pub fn uses_gl(&self) -> bool {
+        with_shared(|s| s.hw.is_some()).unwrap_or(false)
+    }
+
     /// Touches the picture at a place, or lifts the pen with None. Each
     /// coordinate runs from 0.0 at the left or top edge of the whole
     /// picture to 1.0 at the other.
@@ -529,6 +852,11 @@ impl Core {
 
     /// Emulates one video frame.
     pub fn run_frame(&mut self) {
+        with_shared(|s| {
+            if let Some(target) = &s.hw {
+                target.host.make_current();
+            }
+        });
         unsafe { (self.api.run)() };
     }
 
@@ -697,9 +1025,24 @@ impl Core {
 
 impl Drop for Core {
     fn drop(&mut self) {
+        let destroy = with_shared(|s| {
+            if let Some(t) = s.hw.as_ref() {
+                t.host.make_current();
+            }
+            s.hw_wanted
+                .filter(|_| s.hw.is_some())
+                .and_then(|w| w.destroy)
+        })
+        .flatten();
         unsafe {
+            if let Some(destroy) = destroy {
+                destroy();
+            }
             (self.api.unload_game)();
             (self.api.deinit)();
+        }
+        if let Some(mut target) = with_shared(|s| s.hw.take()).flatten() {
+            target.delete();
         }
         *SHARED.lock().unwrap_or_else(|e| e.into_inner()) = None;
     }

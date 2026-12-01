@@ -1,0 +1,91 @@
+//! An OpenGL context to lend to an emulator core that draws with the
+//! graphics card.
+//!
+//! The context belongs to a small window that is never shown. The core
+//! draws into a framebuffer of Omniboy's, and the picture is read back
+//! into the same place every other core's picture goes, so the rest of
+//! Omniboy does not know the difference.
+
+use anyhow::{Context as _, Result, anyhow};
+use glutin::config::ConfigTemplateBuilder;
+use glutin::context::{
+    ContextApi, ContextAttributesBuilder, GlProfile, NotCurrentGlContext, PossiblyCurrentContext,
+    PossiblyCurrentGlContext, Version,
+};
+use glutin::display::{Display, GetGlDisplay, GlDisplay};
+use glutin::surface::{Surface, WindowSurface};
+use glutin_winit::{DisplayBuilder, GlWindow};
+use omniboy::retro::GlHost;
+use std::ffi::{CStr, c_void};
+use winit::dpi::PhysicalSize;
+use winit::event_loop::ActiveEventLoop;
+use winit::raw_window_handle::HasWindowHandle;
+use winit::window::Window;
+
+pub struct Lent {
+    // Dropped in this order: the context and surface before their window.
+    context: PossiblyCurrentContext,
+    surface: Surface<WindowSurface>,
+    display: Display,
+    _window: Window,
+}
+
+impl Lent {
+    /// Makes the hidden window and the newest core-profile context the
+    /// graphics driver offers, down to version 3.3.
+    pub fn new(el: &ActiveEventLoop) -> Result<Lent> {
+        let attributes = Window::default_attributes()
+            .with_title("Omniboy graphics")
+            .with_visible(false)
+            .with_inner_size(PhysicalSize::new(16, 16));
+        let (window, config) = DisplayBuilder::new()
+            .with_window_attributes(Some(attributes))
+            .build(el, ConfigTemplateBuilder::new(), |mut configs| {
+                configs.next().expect("the driver offers a pixel format")
+            })
+            .map_err(|e| anyhow!("no OpenGL on this computer: {e}"))?;
+        let window = window.context("the hidden graphics window was not made")?;
+        let display = config.display();
+        let handle = window.window_handle().map_err(|e| anyhow!("{e}"))?.as_raw();
+        let mut last = anyhow!("no OpenGL context could be made");
+        for (major, minor) in [(4, 6), (4, 3), (3, 3)] {
+            let wanted = ContextAttributesBuilder::new()
+                .with_profile(GlProfile::Core)
+                .with_context_api(ContextApi::OpenGl(Some(Version::new(major, minor))))
+                .build(Some(handle));
+            let made = unsafe { display.create_context(&config, &wanted) };
+            let not_current = match made {
+                Ok(c) => c,
+                Err(e) => {
+                    last = anyhow!("OpenGL {major}.{minor}: {e}");
+                    continue;
+                }
+            };
+            let surface_attributes = window
+                .build_surface_attributes(Default::default())
+                .map_err(|e| anyhow!("{e}"))?;
+            let surface = unsafe { display.create_window_surface(&config, &surface_attributes) }
+                .map_err(|e| anyhow!("{e}"))?;
+            let context = not_current
+                .make_current(&surface)
+                .map_err(|e| anyhow!("{e}"))?;
+            return Ok(Lent {
+                context,
+                surface,
+                display,
+                _window: window,
+            });
+        }
+        Err(last)
+    }
+}
+
+impl GlHost for Lent {
+    fn make_current(&self) {
+        let _ = self.context.make_current(&self.surface);
+    }
+
+    fn proc_address(&self, name: &CStr) -> *const c_void {
+        self.display.get_proc_address(name)
+    }
+}
