@@ -50,6 +50,7 @@ pub mod pad {
 }
 
 const ENV_GET_CAN_DUPE: c_uint = 3;
+const ENV_SET_MESSAGE: c_uint = 6;
 const ENV_GET_SYSTEM_DIRECTORY: c_uint = 9;
 const ENV_SET_PIXEL_FORMAT: c_uint = 10;
 const ENV_SET_HW_RENDER: c_uint = 14;
@@ -57,11 +58,14 @@ const ENV_GET_VARIABLE: c_uint = 15;
 const ENV_GET_LOG_INTERFACE: c_uint = 27;
 const ENV_GET_SAVE_DIRECTORY: c_uint = 31;
 const ENV_SET_MEMORY_MAPS: c_uint = 36;
+const ENV_SET_HW_SHARED_CONTEXT: c_uint = 44;
+const ENV_GET_PREFERRED_HW_RENDER: c_uint = 56;
 /// Memory map flag: the core never changes this block, and nobody may.
 const MEMDESC_CONST: u64 = 1;
 const ENV_EXPERIMENTAL: c_uint = 0x10000;
 
 const DEVICE_JOYPAD: c_uint = 1;
+const DEVICE_ANALOG: c_uint = 5;
 /// A finger or pen on a screen: where it is, and whether it touches.
 const DEVICE_POINTER: c_uint = 6;
 const POINTER_X: c_uint = 0;
@@ -175,6 +179,8 @@ pub trait GlHost {
     fn make_current(&self);
     /// The address of an OpenGL function by name, or null.
     fn proc_address(&self, name: &CStr) -> *const c_void;
+    /// The OpenGL version of the context, as (major, minor).
+    fn version(&self) -> (u32, u32);
 }
 
 /// What a core asked for with its hardware rendering request.
@@ -373,11 +379,18 @@ struct Shared {
     /// Where the picture is being touched, if it is: each coordinate runs
     /// from -0x7FFF at the left or top edge to 0x7FFF at the other.
     touch: Option<(i16, i16)>,
+    /// Where the analogue stick is: each coordinate runs from -0x7FFF at
+    /// the left or top to 0x7FFF at the other end.
+    stick: (i16, i16),
     regions: Vec<Region>,
     system_dir: CString,
     save_dir: CString,
     /// True when the host program can supply an OpenGL context.
     gl_offered: bool,
+    /// The OpenGL version of that context.
+    gl_version: (u32, u32),
+    /// What the core wanted the player to read, oldest first.
+    messages: Vec<String>,
     hw_wanted: Option<HwWanted>,
     hw: Option<HwTarget>,
 }
@@ -411,6 +424,11 @@ pub fn ds_opengl_wanted() -> bool {
 
 static SHARED: Mutex<Option<Shared>> = Mutex::new(None);
 
+/// The latest thing the core wanted the player to read.
+fn last_message() -> Option<String> {
+    with_shared(|s| s.messages.last().cloned()).flatten()
+}
+
 fn with_shared<R>(f: impl FnOnce(&mut Shared) -> R) -> Option<R> {
     let mut guard = SHARED.lock().unwrap_or_else(|e| e.into_inner());
     guard.as_mut().map(f)
@@ -427,6 +445,11 @@ unsafe extern "C" fn on_environment(cmd: c_uint, data: *mut c_void) -> bool {
         ENV_SET_HW_RENDER => {
             let ask = unsafe { &mut *(data as *mut HwRender) };
             if !matches!(ask.context_type, HW_OPENGL | HW_OPENGL_CORE) {
+                return false;
+            }
+            // A core that names a version cannot draw with an older one.
+            let has = with_shared(|s| s.gl_version).unwrap_or((0, 0));
+            if ask.context_type == HW_OPENGL_CORE && (ask.version_major, ask.version_minor) > has {
                 return false;
             }
             let wanted = HwWanted {
@@ -448,6 +471,33 @@ unsafe extern "C" fn on_environment(cmd: c_uint, data: *mut c_void) -> bool {
                 ask.get_proc_address = Some(on_get_proc_address);
             }
             offered
+        }
+        // A core that can draw in more than one way asks which the host
+        // likes. Omniboy lends OpenGL, or nothing.
+        ENV_GET_PREFERRED_HW_RENDER => {
+            let offered = with_shared(|s| s.gl_offered).unwrap_or(false);
+            if offered {
+                unsafe { *(data as *mut c_uint) = HW_OPENGL_CORE };
+            }
+            offered
+        }
+        // The lent context is the core's alone, so it may keep what it
+        // makes there for as long as it runs. (Without the "experimental"
+        // mark this number is another, unrelated question.)
+        ENV_SET_HW_SHARED_CONTEXT if cmd & ENV_EXPERIMENTAL != 0 => {
+            with_shared(|s| s.gl_offered).unwrap_or(false)
+        }
+        // Something the core wants the player to read: usually why it
+        // cannot run a game. The text is the core's only for this call.
+        ENV_SET_MESSAGE => {
+            let text = unsafe { *(data as *const *const c_char) };
+            if text.is_null() {
+                return false;
+            }
+            let text = unsafe { CStr::from_ptr(text) }
+                .to_string_lossy()
+                .into_owned();
+            with_shared(|s| s.messages.push(text)).is_some()
         }
         ENV_GET_LOG_INTERFACE => {
             unsafe {
@@ -484,6 +534,17 @@ unsafe extern "C" fn on_environment(cmd: c_uint, data: *mut c_void) -> bool {
             let key = unsafe { CStr::from_ptr(var.key) };
             if key == c"desmume_opengl_mode" && ds_opengl_wanted() {
                 var.value = c"enabled".as_ptr();
+                return true;
+            }
+            if key == c"citra_graphics_api" {
+                // This core's graphics-card drawing needs OpenGL 4.3.
+                let enough = with_shared(|s| s.gl_offered && s.gl_version >= (4, 3));
+                var.value = if enough == Some(true) {
+                    c"OpenGL"
+                } else {
+                    c"Software"
+                }
+                .as_ptr();
                 return true;
             }
             match CORE_OPTIONS.iter().find(|(k, _)| *k == key) {
@@ -609,9 +670,18 @@ unsafe extern "C" fn on_input_poll() {}
 unsafe extern "C" fn on_input_state(
     port: c_uint,
     device: c_uint,
-    _index: c_uint,
+    index: c_uint,
     id: c_uint,
 ) -> i16 {
+    // The left analogue stick; there is no right one.
+    if port == 0 && device == DEVICE_ANALOG {
+        let (x, y) = with_shared(|s| s.stick).unwrap_or((0, 0));
+        return match (index, id) {
+            (0, 0) => x,
+            (0, 1) => y,
+            _ => 0,
+        };
+    }
     if port == 0 && device == DEVICE_POINTER {
         let touch = with_shared(|s| s.touch).flatten();
         return match (id, touch) {
@@ -692,12 +762,15 @@ impl Core {
                 audio: Vec::new(),
                 buttons: 0,
                 touch: None,
+                stick: (0, 0),
                 regions: Vec::new(),
                 system_dir: dir,
                 // Cores that write their own save files put them with the
                 // saves Omniboy writes.
                 save_dir: CString::new(data_dir.join("saves").to_string_lossy().as_bytes())?,
                 gl_offered: gl.is_some(),
+                gl_version: gl.as_ref().map_or((0, 0), |g| g.version()),
+                messages: Vec::new(),
                 hw_wanted: None,
                 hw: None,
             });
@@ -781,7 +854,10 @@ impl Core {
             };
             if !(api.load_game)(&info) {
                 (api.deinit)();
-                return Err(anyhow!("the emulator core refused this game file"));
+                return Err(match last_message() {
+                    Some(why) => anyhow!("the emulator core refused this game file: {why}"),
+                    None => anyhow!("the emulator core refused this game file"),
+                });
             }
             let mut av = AvInfo::default();
             (api.get_system_av_info)(&mut av);
@@ -790,13 +866,28 @@ impl Core {
             let wanted = with_shared(|s| s.hw_wanted).flatten();
             if let (Some(wanted), Some(host)) = (wanted, gl) {
                 let g = &av.geometry;
-                let width = g.max_width.max(g.base_width).max(1) as usize;
-                let height = g.max_height.max(g.base_height).max(1) as usize;
+                // The size the core draws at. Its "largest" size can be many
+                // times that, for settings Omniboy never turns on.
+                let width = g.base_width.max(1) as usize;
+                let height = g.base_height.max(1) as usize;
                 match HwTarget::new(host, wanted, width, height) {
                     Ok(target) => {
-                        with_shared(|s| s.hw = Some(target));
+                        with_shared(|s| {
+                            s.hw = Some(target);
+                            s.messages.clear();
+                        });
                         if let Some(reset) = wanted.reset {
                             reset();
+                        }
+                        // A core may only start the game now, and can only
+                        // say that it failed with a message.
+                        if let Some(why) = last_message() {
+                            if let Some(destroy) = wanted.destroy {
+                                destroy();
+                            }
+                            (api.unload_game)();
+                            (api.deinit)();
+                            return Err(anyhow!("the emulator core could not start: {why}"));
                         }
                     }
                     Err(e) => {
@@ -842,6 +933,20 @@ impl Core {
     pub fn set_touch(&mut self, at: Option<(f64, f64)>) {
         let scale = |v: f64| ((v.clamp(0.0, 1.0) * 2.0 - 1.0) * 32767.0) as i16;
         with_shared(|s| s.touch = at.map(|(x, y)| (scale(x), scale(y))));
+    }
+
+    /// Pushes the analogue stick as far as it goes towards the held
+    /// directions, given as `pad` bits. No direction centres it.
+    pub fn set_stick(&mut self, directions: u16) {
+        let axis = |minus: u32, plus: u32| {
+            let held = |bit: u32| directions & (1 << bit) != 0;
+            match (held(minus), held(plus)) {
+                (true, false) => -0x7FFF,
+                (false, true) => 0x7FFF,
+                _ => 0,
+            }
+        };
+        with_shared(|s| s.stick = (axis(pad::LEFT, pad::RIGHT), axis(pad::UP, pad::DOWN)));
     }
 
     /// Says where the game sees its working memory, for a core that

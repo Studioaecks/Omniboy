@@ -122,7 +122,10 @@ fn list_games(folder: &Path, recent: &[PathBuf]) -> Vec<PathBuf> {
         p.extension()
             .and_then(|e| e.to_str())
             .map(|e| e.to_ascii_lowercase())
-            .is_some_and(|e| matches!(e.as_str(), "gb" | "gbc" | "sgb" | "gba" | "nds"))
+            .is_some_and(|e| {
+                matches!(e.as_str(), "gb" | "gbc" | "sgb" | "gba" | "nds")
+                    || library::EXTENSIONS_3D.contains(&e.as_str())
+            })
     };
     let mut games: Vec<PathBuf> = std::fs::read_dir(folder)
         .into_iter()
@@ -301,8 +304,8 @@ impl Session {
         core_override: Option<&Path>,
         lend_gl: &mut dyn FnMut() -> Option<Box<dyn retro::GlHost>>,
     ) -> Result<Session> {
-        let rom =
-            std::fs::read(game).with_context(|| format!("could not read {}", game.display()))?;
+        let rom = library::read_game(game)
+            .with_context(|| format!("could not read {}", game.display()))?;
         if rom.starts_with(b"PK\x03\x04") {
             bail!("that is a zip archive, unpack the game file first");
         }
@@ -310,11 +313,15 @@ impl Session {
         if info.platform == Platform::Unknown {
             bail!("that does not look like a game Omniboy can play");
         }
+        if info.locked {
+            bail!("Encrypted game: use a decrypted copy");
+        }
         let mut profiles = Profile::built_in();
         let built_in = profiles.len();
         profiles.extend(learned_profiles(&places.data.join("profiles")));
         let found = library::find_profile(&info, &profiles);
-        let teachable = !matches!(&found, Some((p, Match::Exact))
+        let teachable = !teach::regions(&info.platform).is_empty()
+            && !matches!(&found, Some((p, Match::Exact))
             if profiles[..built_in].iter().any(|b| b.id == p.id));
         let label = match &found {
             Some((p, Match::Exact)) => p.label.clone(),
@@ -327,21 +334,38 @@ impl Session {
         let profile = found.map(|(p, _)| p.clone());
 
         let dual = info.platform == Platform::DualScreen;
+        let three_d = info.platform == Platform::DualScreen3D;
         let core_path = if dual {
             places.find_core("desmume", "OMNIBOY_DS_CORE", core_override)?
+        } else if three_d {
+            places.find_core("azahar", "OMNIBOY_3DS_CORE", core_override)?
         } else {
             places.find_core("mgba", "OMNIBOY_CORE", core_override)?
         };
         // The dual-screen core can draw with the graphics card when asked
         // to. It is off unless OMNIBOY_DS_OPENGL is set, while this is new.
-        let gl = if dual && retro::ds_opengl_wanted() {
+        // The core for the 3D handheld always draws with it when it can,
+        // and by itself, slowly, when it cannot.
+        let gl = if three_d || (dual && retro::ds_opengl_wanted()) {
             lend_gl()
         } else {
             None
         };
-        let mut core = Core::start_with_gl(&core_path, rom, game, &places.data, gl)?;
+        let lent = gl.is_some();
+        let mut core = match Core::start_with_gl(&core_path, rom, game, &places.data, gl) {
+            // A core built without graphics-card drawing, or a card it
+            // cannot use, still leaves drawing by itself.
+            Err(e) if three_d && lent => {
+                report!("{e:#}; trying without the graphics card");
+                let rom = library::read_game(game)?;
+                Core::start_with_gl(&core_path, rom, game, &places.data, None)?
+            }
+            other => other?,
+        };
         if core.uses_gl() {
             report!("the core draws with the graphics card");
+        } else if three_d {
+            report!("the core draws without the graphics card, which is slow");
         }
         if dual {
             // This core publishes no memory map. The game sees its main
@@ -777,7 +801,17 @@ impl App {
         let Some(s) = self.session.as_mut() else {
             return;
         };
-        s.core.set_buttons(buttons);
+        if s.info.platform == Platform::DualScreen3D {
+            // On this handheld the stick moves the player, and the
+            // direction buttons do other things, so directions go to the
+            // stick.
+            let directions =
+                buttons & (1 << pad::UP | 1 << pad::DOWN | 1 << pad::LEFT | 1 << pad::RIGHT);
+            s.core.set_stick(directions);
+            s.core.set_buttons(buttons & !directions);
+        } else {
+            s.core.set_buttons(buttons);
+        }
         s.core.run_frame();
         let samples = s.core.take_audio();
         #[cfg(feature = "audio")]
@@ -817,10 +851,12 @@ impl App {
             Screen::NeedGame | Screen::Menu { .. } | Screen::Choosing { .. } => {}
             Screen::Playing => {
                 let injected = self.session.as_mut().and_then(|s| s.typist_step());
-                let dual = self
-                    .session
-                    .as_ref()
-                    .is_some_and(|s| s.info.platform == Platform::DualScreen);
+                let dual = self.session.as_ref().is_some_and(|s| {
+                    matches!(
+                        s.info.platform,
+                        Platform::DualScreen | Platform::DualScreen3D
+                    )
+                });
                 let mouse = if dual {
                     let pen = self.picture().and_then(|p| self.mouse.pen(p));
                     if let Some(s) = self.session.as_mut() {

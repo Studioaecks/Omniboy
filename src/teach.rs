@@ -57,7 +57,8 @@ pub fn regions(platform: &Platform) -> &'static [(u32, u32)] {
         Platform::GameBoy => &[(0xC000, 0x2000)],
         Platform::GameBoyAdvance => &[(0x0200_0000, 0x4_0000), (0x0300_0000, 0x8000)],
         Platform::DualScreen => &[(0x0200_0000, 0x40_0000)],
-        Platform::Unknown => &[],
+        // Not taught yet: these games keep far more memory, in other places.
+        Platform::DualScreen3D | Platform::Unknown => &[],
     }
 }
 
@@ -223,6 +224,7 @@ pub fn profile_text(info: &RomInfo, conditions: &[Condition]) -> String {
     let platform = match info.platform {
         Platform::GameBoyAdvance => "gba",
         Platform::DualScreen => "nds",
+        Platform::DualScreen3D => "3ds",
         _ => "gb",
     };
     let mut text = format!(
@@ -388,6 +390,7 @@ mod tests {
             platform: Platform::GameBoy,
             title: Some("POKEMON \"JAUNE\"".into()),
             size: 0,
+            locked: false,
         };
         let profile = Profile::parse(&profile_text(&info, &conditions)).expect("valid profile");
         assert_eq!(profile.label, "POKEMON JAUNE (taught)");

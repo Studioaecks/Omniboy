@@ -10,6 +10,8 @@ pub enum Platform {
     GameBoyAdvance,
     /// The dual-screen handheld that followed the Game Boy Advance.
     DualScreen,
+    /// The dual-screen handheld with the 3D upper screen.
+    DualScreen3D,
     Unknown,
 }
 
@@ -20,6 +22,9 @@ pub struct RomInfo {
     /// Title from the cartridge header, when the platform has one.
     pub title: Option<String>,
     pub size: usize,
+    /// The game file is still scrambled the way the cartridge stores it.
+    /// No core can run it like that.
+    pub locked: bool,
 }
 
 /// How sure Omniboy is that a profile fits the game.
@@ -36,6 +41,84 @@ pub fn sha1_hex(data: &[u8]) -> String {
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// How much of a large game file `read_game` keeps: enough for every header
+/// Omniboy looks at.
+const HEAD: u64 = 1 << 20;
+
+/// File endings of games for the 3D dual-screen handheld.
+pub const EXTENSIONS_3D: [&str; 7] = ["3ds", "cci", "cxi", "3dsx", "zcci", "zcxi", "z3dsx"];
+
+fn has_3d_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| EXTENSIONS_3D.iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
+
+/// Reads a game file for `identify` and for the core. Games for the 3D
+/// handheld run to gigabytes and their core reads the file itself, so of
+/// those only the first part is read.
+pub fn read_game(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path)?;
+    let mut head = Vec::new();
+    file.by_ref().take(0x200).read_to_end(&mut head)?;
+    if has_3d_extension(path) || is_3d(&head) {
+        file.by_ref().take(HEAD - 0x200).read_to_end(&mut head)?;
+    } else {
+        file.read_to_end(&mut head)?;
+    }
+    Ok(head)
+}
+
+/// A cartridge image ("NCSD"), a single program ("NCCH"), a homebrew
+/// program ("3DSX"), or one of those packed smaller ("Z3DS"), of the 3D
+/// handheld. A packed file's title cannot be read without unpacking it.
+fn is_3d(data: &[u8]) -> bool {
+    matches!(data.get(0x100..0x104), Some(b"NCSD") | Some(b"NCCH"))
+        || data.starts_with(b"3DSX")
+        || data.starts_with(b"Z3DS")
+}
+
+/// Where the program header ("NCCH") starts in a file of the 3D handheld.
+fn program_header_3d(data: &[u8]) -> Option<usize> {
+    match data.get(0x100..0x104)? {
+        b"NCCH" => Some(0),
+        b"NCSD" => {
+            // A cartridge image lists its parts from 0x120 on, each as a
+            // start and a length in 512-byte units. The game is the first.
+            let raw = data.get(0x120..0x124)?;
+            let start = u32::from_le_bytes(raw.try_into().ok()?) as usize * 0x200;
+            (data.get(start + 0x100..start + 0x104)? == b"NCCH").then_some(start)
+        }
+        _ => None,
+    }
+}
+
+/// The product code of a 3D handheld game, for example "CTR-P-EKJA". It
+/// names one exact game and region.
+fn title_3d(data: &[u8]) -> Option<String> {
+    let at = program_header_3d(data)?;
+    let raw = data.get(at + 0x150..at + 0x160)?;
+    let text: String = raw
+        .iter()
+        .take_while(|&&b| b != 0 && b < 0x80)
+        .map(|&b| b as char)
+        .collect();
+    let text = text.trim().to_string();
+    (!text.is_empty()).then_some(text)
+}
+
+/// True when the game's contents are still scrambled. The program header
+/// says so itself: bit 2 of its eighth flag byte means "not scrambled".
+fn locked_3d(data: &[u8]) -> bool {
+    program_header_3d(data)
+        .and_then(|at| data.get(at + 0x18F))
+        .is_some_and(|flags| flags & 0x04 == 0)
+}
+
+/// Works out what a game file is. `data` is the file as `read_game` gives
+/// it: for games of the 3D handheld only the first part, so their `sha1`
+/// covers that part and `size` is not the file's.
 pub fn identify(data: &[u8], path: Option<&Path>) -> RomInfo {
     let ext = path
         .and_then(|p| p.extension())
@@ -45,8 +128,11 @@ pub fn identify(data: &[u8], path: Option<&Path>) -> RomInfo {
         Some("gba") => (Platform::GameBoyAdvance, gba_title(data)),
         Some("gb") | Some("gbc") | Some("sgb") => (Platform::GameBoy, gb_title(data)),
         Some("nds") => (Platform::DualScreen, ds_title(data)),
+        Some(e) if EXTENSIONS_3D.contains(&e) => (Platform::DualScreen3D, title_3d(data)),
         _ => {
-            if ds_looks_valid(data) {
+            if is_3d(data) {
+                (Platform::DualScreen3D, title_3d(data))
+            } else if ds_looks_valid(data) {
                 (Platform::DualScreen, ds_title(data))
             } else if gba_looks_valid(data) {
                 (Platform::GameBoyAdvance, gba_title(data))
@@ -59,6 +145,7 @@ pub fn identify(data: &[u8], path: Option<&Path>) -> RomInfo {
     };
     RomInfo {
         sha1: sha1_hex(data),
+        locked: platform == Platform::DualScreen3D && locked_3d(data),
         platform,
         title,
         size: data.len(),
@@ -158,6 +245,44 @@ mod tests {
             .fold(0u8, |x, &b| x.wrapping_sub(b).wrapping_sub(1));
         rom[0x14D] = sum;
         rom
+    }
+
+    /// A made-up cartridge image of the 3D handheld: only the headers.
+    fn fake_3d(open: bool) -> Vec<u8> {
+        let mut rom = vec![0u8; 0x4200];
+        rom[0x100..0x104].copy_from_slice(b"NCSD");
+        rom[0x120..0x124].copy_from_slice(&0x20u32.to_le_bytes());
+        rom[0x4100..0x4104].copy_from_slice(b"NCCH");
+        rom[0x4150..0x415A].copy_from_slice(b"CTR-P-TEST");
+        rom[0x418F] = if open { 0x04 } else { 0x00 };
+        rom
+    }
+
+    #[test]
+    fn games_of_the_3d_handheld_are_recognised() {
+        let info = identify(&fake_3d(true), None);
+        assert_eq!(info.platform, Platform::DualScreen3D);
+        assert_eq!(info.title.as_deref(), Some("CTR-P-TEST"));
+        assert!(!info.locked);
+        assert!(identify(&fake_3d(false), Some(Path::new("x.cci"))).locked);
+        let homebrew = identify(b"3DSX and so on", Some(Path::new("x.3dsx")));
+        assert_eq!(homebrew.platform, Platform::DualScreen3D);
+        assert!(!homebrew.locked);
+    }
+
+    #[test]
+    fn only_the_start_of_a_large_3d_game_is_read() {
+        let dir = std::env::temp_dir().join(format!("omniboy-lib-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("big.cci");
+        let mut rom = fake_3d(true);
+        rom.resize(3 << 20, 0);
+        std::fs::write(&file, &rom).unwrap();
+        assert_eq!(read_game(&file).unwrap().len(), 1 << 20);
+        let small = dir.join("small.gb");
+        std::fs::write(&small, [1u8; 300]).unwrap();
+        assert_eq!(read_game(&small).unwrap().len(), 300);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

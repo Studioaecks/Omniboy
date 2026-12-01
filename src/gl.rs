@@ -23,6 +23,7 @@ use winit::raw_window_handle::HasWindowHandle;
 use winit::window::Window;
 
 pub struct Lent {
+    version: (u32, u32),
     // Dropped in this order: the context and surface before their window.
     context: PossiblyCurrentContext,
     surface: Surface<WindowSurface>,
@@ -69,7 +70,21 @@ impl Lent {
             let context = not_current
                 .make_current(&surface)
                 .map_err(|e| anyhow!("{e}"))?;
+            // The driver may give a newer version than was asked for.
+            let mut version = [0i32; 2];
+            let get = display.get_proc_address(c"glGetIntegerv");
+            if !get.is_null() {
+                const MAJOR_VERSION: u32 = 0x821B;
+                const MINOR_VERSION: u32 = 0x821C;
+                let get: unsafe extern "system" fn(u32, *mut i32) =
+                    unsafe { std::mem::transmute(get) };
+                unsafe {
+                    get(MAJOR_VERSION, &mut version[0]);
+                    get(MINOR_VERSION, &mut version[1]);
+                }
+            }
             return Ok(Lent {
+                version: (version[0].max(0) as u32, version[1].max(0) as u32),
                 context,
                 surface,
                 display,
@@ -87,5 +102,9 @@ impl GlHost for Lent {
 
     fn proc_address(&self, name: &CStr) -> *const c_void {
         self.display.get_proc_address(name)
+    }
+
+    fn version(&self) -> (u32, u32) {
+        self.version
     }
 }
