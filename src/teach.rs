@@ -56,6 +56,7 @@ pub fn regions(platform: &Platform) -> &'static [(u32, u32)] {
     match platform {
         Platform::GameBoy => &[(0xC000, 0x2000)],
         Platform::GameBoyAdvance => &[(0x0200_0000, 0x4_0000), (0x0300_0000, 0x8000)],
+        Platform::DualScreen => &[(0x0200_0000, 0x40_0000)],
         Platform::Unknown => &[],
     }
 }
@@ -95,16 +96,18 @@ impl Lesson {
         self.shots.len() == STEPS.len()
     }
 
-    fn read_all(&self, read: &dyn Fn(u32) -> Option<u8>) -> Vec<u8> {
+    fn read_all(&self, read: &dyn Fn(u32, u32) -> Vec<u8>) -> Vec<u8> {
         let mut all = Vec::with_capacity(self.still.len());
         for &(start, len) in self.regions {
-            all.extend((0..len).map(|i| read(start + i).unwrap_or(0)));
+            let mut part = read(start, len);
+            part.resize(len as usize, 0);
+            all.append(&mut part);
         }
         all
     }
 
     /// The player pressed the key: start photographing this step.
-    pub fn press(&mut self, read: &dyn Fn(u32) -> Option<u8>) {
+    pub fn press(&mut self, read: &dyn Fn(u32, u32) -> Vec<u8>) {
         if self.taking.is_none() && !self.is_done() {
             self.taking = Some((self.read_all(read), WATCH_FRAMES));
         }
@@ -112,7 +115,7 @@ impl Lesson {
 
     /// Call once per emulated frame. Returns true on the frame a
     /// photograph is finished.
-    pub fn frame(&mut self, read: &dyn Fn(u32) -> Option<u8>) -> bool {
+    pub fn frame(&mut self, read: &dyn Fn(u32, u32) -> Vec<u8>) -> bool {
         let Some((_, left)) = self.taking.as_mut() else {
             return false;
         };
@@ -219,6 +222,7 @@ pub fn profile_text(info: &RomInfo, conditions: &[Condition]) -> String {
         .collect();
     let platform = match info.platform {
         Platform::GameBoyAdvance => "gba",
+        Platform::DualScreen => "nds",
         _ => "gb",
     };
     let mut text = format!(
@@ -272,14 +276,18 @@ mod tests {
         fn read(&self, addr: u32) -> Option<u8> {
             self.ram.borrow().get((addr - 0xC000) as usize).copied()
         }
+        fn range(&self, start: u32, len: u32) -> Vec<u8> {
+            let from = (start - 0xC000) as usize;
+            self.ram.borrow()[from..from + len as usize].to_vec()
+        }
     }
 
     fn shoot(lesson: &mut Lesson, game: &Pretend) {
-        lesson.press(&|a| game.read(a));
+        lesson.press(&|a, n| game.range(a, n));
         loop {
             let clock = game.read(0xC000 + CLOCK as u32).unwrap();
             game.set(CLOCK, clock.wrapping_add(1));
-            if lesson.frame(&|a| game.read(a)) {
+            if lesson.frame(&|a, n| game.range(a, n)) {
                 break;
             }
         }

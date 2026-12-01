@@ -8,6 +8,8 @@ use std::path::Path;
 pub enum Platform {
     GameBoy,
     GameBoyAdvance,
+    /// The dual-screen handheld that followed the Game Boy Advance.
+    DualScreen,
     Unknown,
 }
 
@@ -42,8 +44,11 @@ pub fn identify(data: &[u8], path: Option<&Path>) -> RomInfo {
     let (platform, title) = match ext.as_deref() {
         Some("gba") => (Platform::GameBoyAdvance, gba_title(data)),
         Some("gb") | Some("gbc") | Some("sgb") => (Platform::GameBoy, gb_title(data)),
+        Some("nds") => (Platform::DualScreen, ds_title(data)),
         _ => {
-            if gba_looks_valid(data) {
+            if ds_looks_valid(data) {
+                (Platform::DualScreen, ds_title(data))
+            } else if gba_looks_valid(data) {
                 (Platform::GameBoyAdvance, gba_title(data))
             } else if gb_header_checksum_ok(data) {
                 (Platform::GameBoy, gb_title(data))
@@ -94,6 +99,25 @@ fn gba_title(data: &[u8]) -> Option<String> {
         .map(|&b| b as char)
         .collect();
     (!text.is_empty()).then_some(text)
+}
+
+/// Dual-screen header: a 12-character title at 0x00 and a 4-character game
+/// code right after it, joined like the Game Boy Advance ones, for example
+/// "POKEMON PL" and "CPUE" as "POKEMON PLCPUE".
+fn ds_title(data: &[u8]) -> Option<String> {
+    let raw = data.get(0x00..0x10)?;
+    let text: String = raw
+        .iter()
+        .filter(|&&b| b != 0 && b < 0x80)
+        .map(|&b| b as char)
+        .collect();
+    (!text.is_empty()).then_some(text)
+}
+
+fn ds_looks_valid(data: &[u8]) -> bool {
+    // Every dual-screen header carries the same logo, whose checksum
+    // 0xCF56 is stored at 0x15C.
+    data.len() >= 0x200 && data[0x15C] == 0x56 && data[0x15D] == 0xCF
 }
 
 fn gba_looks_valid(data: &[u8]) -> bool {

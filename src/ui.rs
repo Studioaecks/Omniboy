@@ -61,13 +61,13 @@ impl Canvas<'_> {
     /// centred, on a dark surround. `brightness` runs from 0 (black) to 256.
     pub fn game(&mut self, frame: &[u32], fw: usize, fh: usize, brightness: u32) {
         self.fill(INK);
-        if fw == 0 || fh == 0 || frame.len() < fw * fh {
+        if frame.len() < fw * fh {
             return;
         }
-        let scale = (self.width / fw).min(self.height / fh).max(1);
-        let (dw, dh) = (fw * scale, fh * scale);
-        let ox = self.width.saturating_sub(dw) / 2;
-        let oy = self.height.saturating_sub(dh) / 2;
+        let Some((ox, oy, dw, dh)) = picture_rect(self.width, self.height, fw, fh) else {
+            return;
+        };
+        let scale = dw / fw;
         for y in 0..dh.min(self.height) {
             let src = &frame[(y / scale) * fw..(y / scale + 1) * fw];
             let row = &mut self.pixels[(oy + y) * self.width..(oy + y + 1) * self.width];
@@ -88,6 +88,28 @@ impl Canvas<'_> {
     pub fn text_scale(&self) -> i32 {
         ((self.width / 320).min(self.height / 200)).clamp(1, 8) as i32
     }
+}
+
+/// Where a game picture of `fw` by `fh` pixels goes in a window: as large
+/// as fits with whole-number scaling, centred. Returns (left, top, width,
+/// height), or None for an empty picture.
+pub fn picture_rect(
+    width: usize,
+    height: usize,
+    fw: usize,
+    fh: usize,
+) -> Option<(usize, usize, usize, usize)> {
+    if fw == 0 || fh == 0 {
+        return None;
+    }
+    let scale = (width / fw).min(height / fh).max(1);
+    let (dw, dh) = (fw * scale, fh * scale);
+    Some((
+        width.saturating_sub(dw) / 2,
+        height.saturating_sub(dh) / 2,
+        dw,
+        dh,
+    ))
 }
 
 fn dim(colour: u32, brightness: u32) -> u32 {

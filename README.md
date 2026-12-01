@@ -16,6 +16,13 @@ Supported so far, in English:
 | Gold, Silver, Crystal | yes | yes | not yet |
 | Ruby, Sapphire, Emerald, FireRed, LeafGreen | yes | no | not yet |
 
+Dual-screen games (`.nds` files: Diamond, Pearl, Platinum, HeartGold,
+SoulSilver, Black, White, Black 2, White 2 and any other) run too, with
+both screens shown one above the other. The mouse is the pen on the lower
+screen. Their bedroom PC is not built in: show it to Omniboy once with
+**Teach the PC**, described below. This is new and has not been tried with
+a real game yet.
+
 Any other Game Boy, Color or Advance game runs too, without the PC. More
 games follow by adding small profile files, see [profiles](profiles).
 
@@ -50,7 +57,8 @@ names are used only to say which cartridges Omniboy is compatible with.
 2. Make sure the `cores` folder beside the program holds the mGBA core
    (`mgba_libretro.dll` on Windows, `.so` on Linux, `.dylib` on macOS).
    Release packages include it. If you build Omniboy yourself, get the core
-   from the libretro project or build it from the mGBA source.
+   from the libretro project or build it from the mGBA source. Dual-screen
+   games use the DeSmuME core (`desmume_libretro`) from the same folder.
 3. Put your game files in the `games` folder beside the program and start
    Omniboy. Pick a game from the list with the arrow keys and Enter. You
    can also drop a game file onto the window from anywhere. Omniboy starts
@@ -65,11 +73,14 @@ copies it in on first start and never changes your original.
 | --- | --- |
 | Arrow keys or W A S D | Move |
 | Enter / Backspace | A (accept) / B (back) |
+| X / Y | X / Y, in dual-screen games |
+| Q / E | L / R shoulder buttons |
 | Left Shift / Right Shift | Select / Start |
 | Esc | Omniboy menu: back to game, save and quit, power off |
 | F11 | Fullscreen on or off |
 | Left click / right click | A / B |
 | Hold left button and drag | Move in the direction you drag |
+| Left button on the lower screen | The pen, in dual-screen games (right click is still B) |
 | Controller | Bottom face button is A, right one is B, D-pad or left stick moves, Start and Select as labelled. Start and Select together open the Omniboy menu. |
 
 **Typing names.** When the game asks for a name, type it on the keyboard and

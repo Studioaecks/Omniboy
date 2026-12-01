@@ -78,17 +78,51 @@ jobs:
           curl -fsSL "https://buildbot.libretro.com/nightly/$url" -o core.zip
           unzip -o core.zip -d package/cores
 
-      - name: Note where the core comes from
+      # The DeSmuME core (GPL-2.0-or-later) runs the dual-screen games.
+      - name: Add the DeSmuME core
+        shell: bash
+        continue-on-error: true
+        run: |
+          case "${{ runner.os }}" in
+            Windows) url=windows/x86_64/latest/desmume_libretro.dll.zip ;;
+            Linux)   url=linux/x86_64/latest/desmume_libretro.so.zip ;;
+            macOS)   url=apple/osx/arm64/latest/desmume_libretro.dylib.zip ;;
+          esac
+          curl -fsSL "https://buildbot.libretro.com/nightly/$url" -o ds-core.zip
+          unzip -o ds-core.zip -d package/cores
+
+      - name: Note where the cores come from
         shell: bash
         run: |
           cat > package/cores/ABOUT-THE-CORE.txt <<'EOF'
-          The mgba_libretro file in this folder is the mGBA emulator core,
-          built by the libretro project. It is a separate work from Omniboy,
-          licensed under the Mozilla Public License 2.0.
+          The files in this folder are emulator cores built by the libretro
+          project. Each is a separate work from Omniboy with its own licence.
 
-          Source code: https://github.com/mgba-emu/mgba
-          Licence:     https://www.mozilla.org/MPL/2.0/
+          mgba_libretro: the mGBA core, Mozilla Public License 2.0.
+            Source code: https://github.com/mgba-emu/mgba
+            Licence:     https://www.mozilla.org/MPL/2.0/
+
+          desmume_libretro: the DeSmuME core, GNU General Public License,
+          version 2 or later.
+            Source code: https://github.com/libretro/desmume
+            Licence:     https://www.gnu.org/licenses/old-licenses/gpl-2.0.html
           EOF
+
+      # The cores that go into the package are loaded for real, on every
+      # system, with the small programs the tests make themselves.
+      - name: Try the packaged cores
+        shell: bash
+        run: |
+          here="$(pwd -W 2>/dev/null || pwd)"
+          for core in package/cores/mgba_libretro.*; do
+            [ -f "$core" ] && export OMNIBOY_TEST_CORE="$here/$core"
+          done
+          for core in package/cores/desmume_libretro.*; do
+            [ -f "$core" ] && export OMNIBOY_TEST_DS_CORE="$here/$core"
+          done
+          echo "Game Boy core: ${OMNIBOY_TEST_CORE:-none}"
+          echo "Dual-screen core: ${OMNIBOY_TEST_DS_CORE:-none}"
+          cargo test --test core_loop
 
       # The guided account setup is run for real here: the runner is an
       # administrator, so the scripts can add and remove a test account.
@@ -168,10 +202,12 @@ jobs:
           done
           has omniboy-Windows-*.zip omniboy.exe
           has omniboy-Windows-*.zip cores/mgba_libretro.dll
+          has omniboy-Windows-*.zip cores/desmume_libretro.dll
           has omniboy-Windows-*.zip windows/setup-account.cmd
           has omniboy-Windows-*.zip windows/remove-account.cmd
           has omniboy-Linux-*.zip omniboy
           has omniboy-Linux-*.zip cores/mgba_libretro.so
+          has omniboy-Linux-*.zip cores/desmume_libretro.so
           has omniboy-Linux-*.zip linux/install-session.sh
           has omniboy-macOS-*.zip omniboy
           has omniboy-macOS-*.zip cores/mgba_libretro.dylib
