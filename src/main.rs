@@ -7,6 +7,7 @@
 mod audio;
 #[cfg(feature = "gamepad")]
 mod gamepad;
+mod gl;
 
 use anyhow::{Context as _, Result, bail};
 use omniboy::handoff::{self, Mode, account};
@@ -294,7 +295,12 @@ struct Session {
 }
 
 impl Session {
-    fn start(game: &Path, places: &Places, core_override: Option<&Path>) -> Result<Session> {
+    fn start(
+        game: &Path,
+        places: &Places,
+        core_override: Option<&Path>,
+        lend_gl: &mut dyn FnMut() -> Option<Box<dyn retro::GlHost>>,
+    ) -> Result<Session> {
         let rom =
             std::fs::read(game).with_context(|| format!("could not read {}", game.display()))?;
         if rom.starts_with(b"PK\x03\x04") {
@@ -326,7 +332,17 @@ impl Session {
         } else {
             places.find_core("mgba", "OMNIBOY_CORE", core_override)?
         };
-        let mut core = Core::start(&core_path, rom, game, &places.data)?;
+        // The dual-screen core can draw with the graphics card when asked
+        // to. It is off unless OMNIBOY_DS_OPENGL is set, while this is new.
+        let gl = if dual && retro::ds_opengl_wanted() {
+            lend_gl()
+        } else {
+            None
+        };
+        let mut core = Core::start_with_gl(&core_path, rom, game, &places.data, gl)?;
+        if core.uses_gl() {
+            report!("the core draws with the graphics card");
+        }
         if dual {
             // This core publishes no memory map. The game sees its main
             // memory from this address on.
@@ -696,11 +712,19 @@ struct App {
 }
 
 impl App {
-    fn load_game(&mut self, game: &Path) {
+    fn load_game(&mut self, game: &Path, el: &ActiveEventLoop) {
         if let Some(mut old) = self.session.take() {
             old.save();
         }
-        match Session::start(game, &self.places, self.options.core.as_deref()) {
+        // Made only for a core that draws with the graphics card.
+        let mut lend = || match gl::Lent::new(el) {
+            Ok(lent) => Some(Box::new(lent) as Box<dyn retro::GlHost>),
+            Err(e) => {
+                report!("{e:#}");
+                None
+            }
+        };
+        match Session::start(game, &self.places, self.options.core.as_deref(), &mut lend) {
             Ok(session) => {
                 #[cfg(feature = "audio")]
                 {
@@ -1258,7 +1282,7 @@ impl App {
                 if let Some(game) = self.games.get(self.pick).cloned() {
                     // The press that picked the game is not for the game.
                     self.muted = self.keys | self.pad_keys;
-                    self.load_game(&game);
+                    self.load_game(&game, el);
                 }
             }
             Screen::NeedGame if code == KeyCode::Escape => {
@@ -1612,16 +1636,21 @@ impl ApplicationHandler for App {
             .clone()
             .or_else(|| self.config.game.clone());
         match game {
-            Some(game) => self.load_game(&game),
+            Some(game) => self.load_game(&game, el),
             None => self.show_games(),
         }
         self.next_tick = Instant::now();
     }
 
-    fn window_event(&mut self, el: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+    fn window_event(&mut self, el: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        // The hidden window that lends a core its graphics context sends
+        // events too. They are not the player's.
+        if self.gfx.as_ref().is_some_and(|g| g.window.id() != id) {
+            return;
+        }
         match event {
             WindowEvent::CloseRequested => self.quit(el),
-            WindowEvent::DroppedFile(path) => self.load_game(&path),
+            WindowEvent::DroppedFile(path) => self.load_game(&path, el),
             WindowEvent::Focused(true) => {
                 self.focused = true;
                 // Desktop mode: the player picked Omniboy again. The short
