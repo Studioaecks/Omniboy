@@ -390,6 +390,7 @@ the other with `--reader /dev/pts/4`.
 | Handoff | `src/handoff.rs` | Gives the screen to the real system and notices when the player is back. |
 | Typing | `src/typing.rs` | Enters names typed on the real keyboard into the game's naming screen. |
 | Program | `src/main.rs`, `src/ui.rs`, `src/audio.rs` | Window, timing, input, menu, sound. |
+| Icon | `src/icon.rs`, `build.rs` | Omniboy's icon, drawn in code. The window shows it, and on Windows the build puts it into the program file. |
 
 Where this is going: [docs/ROADMAP.md](docs/ROADMAP.md).
 

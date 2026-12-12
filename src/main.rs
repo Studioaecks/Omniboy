@@ -14,6 +14,7 @@ mod trial;
 
 use anyhow::{Context as _, Result, bail};
 use omniboy::handoff::{self, Mode, account};
+use omniboy::icon;
 use omniboy::library::{self, Match, Platform};
 use omniboy::picture::Grid;
 use omniboy::profile::{Profile, Watcher};
@@ -2157,14 +2158,26 @@ impl ApplicationHandler for App {
         if self.gfx.is_some() {
             return;
         }
+        // Omniboy's own icon, for the window's corner and wherever the
+        // system lists open windows.
+        let icon = |times: usize| {
+            let side = (icon::SIDE * times) as u32;
+            winit::window::Icon::from_rgba(icon::rgba(times), side, side).ok()
+        };
         let attributes = Window::default_attributes()
             .with_title("Omniboy")
+            .with_window_icon(icon(2))
             .with_inner_size(LogicalSize::new(640.0, 576.0))
             .with_decorations(!self.options.session)
             .with_fullscreen(
                 (!self.options.windowed && !self.options.session)
                     .then_some(Fullscreen::Borderless(None)),
             );
+        #[cfg(windows)]
+        let attributes = {
+            use winit::platform::windows::WindowAttributesExtWindows;
+            attributes.with_taskbar_icon(icon(4))
+        };
         let made = el
             .create_window(attributes)
             .map_err(anyhow::Error::from)
