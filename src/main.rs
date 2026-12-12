@@ -112,8 +112,12 @@ fullscreen. On a naming screen, just type the name and press Enter.
 Mouse: left click is A, right click is B, hold left and drag to move.
 Dual-screen games: X and Y are X and Y, Q and E are L and R, and the
 left mouse button is the pen on the lower screen.
+Games for the 3D handheld: arrows and WASD are its stick, and I, J, K
+and L are its direction buttons (up, left, down, right).
 Controller: bottom face button is A, right one is B, Start and Select as
-labelled. Start and Select together open the Omniboy menu.
+labelled. Start and Select together open the Omniboy menu. In games for
+the 3D handheld the left stick is its stick, as far as you push it, and
+the D-pad is its direction buttons.
 ";
 
 /// Frames of fade before the screen is handed over, and after it returns.
@@ -129,6 +133,32 @@ fn close_message(button: u16) -> VecDeque<(u16, u32)> {
 
 /// The battery save is written to disk this often while playing.
 const AUTOSAVE_FRAMES: u32 = 600;
+
+/// The four direction buttons, as `pad` bits.
+const DIRECTIONS: u16 = 1 << pad::UP | 1 << pad::DOWN | 1 << pad::LEFT | 1 << pad::RIGHT;
+
+/// Where the stick of the 3D handheld is pushed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Stick {
+    /// All the way towards these directions, as `pad` bits. None of them
+    /// lets it go.
+    Towards(u16),
+    /// Part of the way: right and up are positive, 1.0 is all the way.
+    At(f32, f32),
+}
+
+/// Shares what points somewhere between the stick and the direction
+/// buttons of the 3D handheld. `buttons` is everything held, `cross` the
+/// controllers' own direction buttons, and `tilt` a controller's stick
+/// when it is pushed. Returns the stick and the direction buttons to press.
+fn circle_pad(buttons: u16, cross: u16, tilt: Option<(f32, f32)>) -> (Stick, u16) {
+    let pointing = buttons & DIRECTIONS;
+    let cross = pointing & cross;
+    match tilt {
+        Some((x, y)) => (Stick::At(x, y), cross),
+        None => (Stick::Towards(pointing & !cross), cross),
+    }
+}
 
 #[derive(Default, Serialize, Deserialize)]
 struct Config {
@@ -876,8 +906,16 @@ struct App {
     /// the lesson is stopped.
     set_aside: Option<Profile>,
     keys: u16,
+    /// The direction buttons of the 3D handheld held on the keyboard, as
+    /// `pad` bits. The arrows are that handheld's stick.
+    key_cross: u16,
     /// Buttons held on controllers, and what was held a frame earlier.
     pad_keys: u16,
+    /// The controllers' own direction buttons, as `pad` bits, without what
+    /// their sticks point at.
+    pad_cross: u16,
+    /// How far a controller's left stick is pushed, when one is.
+    pad_tilt: Option<(f32, f32)>,
     pad_before: u16,
     /// Buttons that were held when an Omniboy screen closed. The game does
     /// not see them until they are let go, so the press that answered
@@ -1059,18 +1097,25 @@ impl App {
         }
     }
 
-    fn run_core(&mut self, buttons: u16) {
+    /// Runs the game for one frame with these buttons held. `tilt` is how
+    /// far a controller's stick is pushed, when the player is pushing one.
+    fn run_core(&mut self, buttons: u16, tilt: Option<(f32, f32)>) {
         let Some(s) = self.session.as_mut() else {
             return;
         };
         if s.info.platform == Platform::DualScreen3D {
             // On this handheld the stick moves the player, and the
-            // direction buttons do other things, so directions go to the
-            // stick.
-            let directions =
-                buttons & (1 << pad::UP | 1 << pad::DOWN | 1 << pad::LEFT | 1 << pad::RIGHT);
-            s.core.set_stick(directions);
-            s.core.set_buttons(buttons & !directions);
+            // direction buttons do other things. A controller has both, so
+            // each does its own job, and the stick is pushed as far as the
+            // player pushes it. On the keyboard the arrows and W A S D
+            // push the stick all the way, and I J K L are the direction
+            // buttons.
+            let (stick, cross) = circle_pad(buttons, self.pad_cross | self.key_cross, tilt);
+            match stick {
+                Stick::Towards(directions) => s.core.set_stick(directions),
+                Stick::At(x, y) => s.core.set_stick_at(x, y),
+            }
+            s.core.set_buttons(buttons & !DIRECTIONS | cross);
         } else {
             s.core.set_buttons(buttons);
         }
@@ -1130,7 +1175,7 @@ impl App {
                 } else {
                     self.mouse.buttons()
                 };
-                let held = self.keys | self.pad_keys | mouse;
+                let held = self.keys | self.key_cross | self.pad_keys | mouse;
                 self.muted &= held;
                 let tapped = match self.auto_tap.front_mut() {
                     Some((buttons, frames)) => {
@@ -1143,7 +1188,14 @@ impl App {
                     }
                     None => 0,
                 };
-                self.run_core(injected.unwrap_or(held & !self.muted) | tapped);
+                // A stick that was already pushed when the game came back
+                // waits to be let go, like a held button, and a name being
+                // typed is not disturbed.
+                let tilt = match injected {
+                    None if self.muted & DIRECTIONS == 0 => self.pad_tilt,
+                    _ => None,
+                };
+                self.run_core(injected.unwrap_or(held & !self.muted) | tapped, tilt);
                 self.mouse.tick();
                 let Some(s) = self.session.as_mut() else {
                     return;
@@ -1205,7 +1257,7 @@ impl App {
                 let still_on = self.session.as_ref().is_some_and(|s| s.pc_is_on());
                 if still_on && frame < limit {
                     let tap = if (frame / 4) % 2 == 0 { 1 << button } else { 0 };
-                    self.run_core(tap);
+                    self.run_core(tap, None);
                     if let Some(s) = self.session.as_mut() {
                         let on = s.pc_is_on();
                         s.watcher.update(on);
@@ -1229,7 +1281,10 @@ impl App {
         #[cfg(feature = "gamepad")]
         {
             self.pad_before = self.pad_keys;
-            self.pad_keys = self.gamepads.as_mut().map_or(0, |g| g.buttons());
+            let held = self.gamepads.as_mut().map(|g| g.held()).unwrap_or_default();
+            self.pad_keys = held.all();
+            self.pad_cross = held.buttons & DIRECTIONS;
+            self.pad_tilt = held.tilt;
         }
         let fresh = self.pad_keys & !self.pad_before;
         if fresh == 0 {
@@ -1520,6 +1575,27 @@ impl App {
             KeyCode::KeyE => Some(pad::R),
             _ => None,
         };
+        // The 3D handheld has a stick and direction buttons, and its games
+        // tell them apart. The arrows are its stick, so these four keys
+        // are its direction buttons.
+        let cross = match code {
+            KeyCode::KeyI => Some(pad::UP),
+            KeyCode::KeyK => Some(pad::DOWN),
+            KeyCode::KeyJ => Some(pad::LEFT),
+            KeyCode::KeyL => Some(pad::RIGHT),
+            _ => None,
+        };
+        if let Some(b) = cross {
+            let has_both = self
+                .session
+                .as_ref()
+                .is_some_and(|s| s.info.platform == Platform::DualScreen3D);
+            if !pressed {
+                self.key_cross &= !(1 << b);
+            } else if has_both {
+                self.key_cross |= 1 << b;
+            }
+        }
         let mut button = always.or(if naming { None } else { unless_naming });
         if pressed && !naming {
             self.typed = false;
@@ -1624,7 +1700,7 @@ impl App {
             Screen::NeedGame if matches!(code, KeyCode::Enter | KeyCode::NumpadEnter) => {
                 if let Some(game) = self.games.get(self.pick).cloned() {
                     // The press that picked the game is not for the game.
-                    self.muted = self.keys | self.pad_keys;
+                    self.muted = self.keys | self.key_cross | self.pad_keys;
                     self.load_game(&game, el);
                 }
             }
@@ -1653,7 +1729,7 @@ impl App {
                 } else if accept || back {
                     // Item storage: the game's own PC menu is already open
                     // underneath, so playing simply goes on.
-                    self.muted = self.keys | self.pad_keys;
+                    self.muted = self.keys | self.key_cross | self.pad_keys;
                     self.auto_tap = self
                         .session
                         .as_ref()
@@ -2041,6 +2117,7 @@ impl ApplicationHandler for App {
             WindowEvent::Focused(false) => {
                 self.focused = false;
                 self.keys = 0;
+                self.key_cross = 0;
                 self.mouse = Mouse::default();
             }
             WindowEvent::CursorMoved { position, .. } => {
@@ -2206,7 +2283,10 @@ fn main() -> Result<()> {
         pick: 0,
         note: None,
         keys: 0,
+        key_cross: 0,
         pad_keys: 0,
+        pad_cross: 0,
+        pad_tilt: None,
         pad_before: 0,
         muted: 0,
         auto_tap: VecDeque::new(),
@@ -2235,6 +2315,28 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_3d_handhelds_stick_and_direction_buttons_each_get_their_own() {
+        let (up, left, a) = (1 << pad::UP, 1 << pad::LEFT, 1 << pad::A);
+        // Keys: the directions push the stick all the way.
+        assert_eq!(
+            circle_pad(up | left | a, 0, None),
+            (Stick::Towards(up | left), 0)
+        );
+        assert_eq!(circle_pad(a, 0, None), (Stick::Towards(0), 0));
+        // A controller's direction buttons are the handheld's.
+        assert_eq!(circle_pad(up | a, up, None), (Stick::Towards(0), up));
+        // Its stick is pushed as far as the player pushes it, and a
+        // direction button held with it still counts.
+        assert_eq!(
+            circle_pad(up | left, left, Some((0.25, 0.5))),
+            (Stick::At(0.25, 0.5), left)
+        );
+        // A direction button that is held but not let through (the game
+        // has only just come back) presses nothing.
+        assert_eq!(circle_pad(a, up, None), (Stick::Towards(0), 0));
+    }
 
     #[test]
     fn a_click_without_moving_is_a_short_press_of_a() {

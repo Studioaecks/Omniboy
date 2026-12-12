@@ -452,6 +452,21 @@ fn last_message() -> Option<String> {
     with_shared(|s| s.messages.last().cloned()).flatten()
 }
 
+/// Where a core sees the analogue stick when it is pushed part of the way:
+/// right and up are positive and 1.0 is as far as it goes. Cores count
+/// downwards as positive.
+fn stick_at(x: f32, y: f32) -> (i16, i16) {
+    let scale = |v: f32| {
+        let v = if v.is_finite() {
+            v.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
+        (v * 32767.0).round() as i16
+    };
+    (scale(x), scale(-y))
+}
+
 fn with_shared<R>(f: impl FnOnce(&mut Shared) -> R) -> Option<R> {
     let mut guard = SHARED.lock().unwrap_or_else(|e| e.into_inner());
     guard.as_mut().map(f)
@@ -990,6 +1005,13 @@ impl Core {
         with_shared(|s| s.stick = (axis(pad::LEFT, pad::RIGHT), axis(pad::UP, pad::DOWN)));
     }
 
+    /// Pushes the analogue stick part of the way: right and up are
+    /// positive, and 1.0 is as far as it goes.
+    pub fn set_stick_at(&mut self, x: f32, y: f32) {
+        let at = stick_at(x, y);
+        with_shared(|s| s.stick = at);
+    }
+
     /// Says where the game sees its working memory, for a core that
     /// publishes no memory map of its own.
     pub fn set_ram_address(&mut self, addr: u32) {
@@ -1233,5 +1255,20 @@ pub fn describe(core_path: &Path) -> Result<String> {
             text(info.library_name),
             text(info.library_version)
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stick_pushed_part_of_the_way_is_told_to_the_core() {
+        assert_eq!(stick_at(0.0, 0.0), (0, 0));
+        assert_eq!(stick_at(1.0, 0.0), (0x7FFF, 0));
+        assert_eq!(stick_at(0.0, 1.0), (0, -0x7FFF), "up is the core's minus");
+        assert_eq!(stick_at(-0.5, -0.5), (-16384, 16384));
+        assert_eq!(stick_at(3.0, -3.0), (0x7FFF, 0x7FFF), "never past the end");
+        assert_eq!(stick_at(f32::NAN, f32::INFINITY), (0, 0));
     }
 }

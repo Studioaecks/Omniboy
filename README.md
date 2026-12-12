@@ -157,6 +157,7 @@ copies it in on first start and never changes your original.
 | Input | Does |
 | --- | --- |
 | Arrow keys or W A S D | Move (the Circle Pad, in games for the 3D handheld) |
+| I / J / K / L | Up / left / down / right on the direction buttons, in games for the 3D handheld |
 | Enter / Backspace | A (accept) / B (back) |
 | X / Y | X / Y, in dual-screen and 3D games |
 | Q / E | L / R shoulder buttons |
@@ -167,6 +168,14 @@ copies it in on first start and never changes your original.
 | Hold left button and drag | Move in the direction you drag |
 | Left button on the lower screen | The pen, in dual-screen and 3D games (right click is still B) |
 | Controller | Bottom face button is A, right one is B, D-pad or left stick moves, Start and Select as labelled. Start and Select together open the Omniboy menu. |
+
+Games for the 3D handheld tell its Circle Pad from its direction buttons:
+in some of them the pad runs and the buttons walk, in others the buttons
+are shortcuts. So there a controller's left stick is the Circle Pad, pushed
+as far as you push it (a gentle push is a slow walk where the game has
+one), and its D-pad is the direction buttons. On the keyboard the arrows
+and W A S D push the Circle Pad all the way, and I J K L are the direction
+buttons.
 
 **Typing names.** When the game asks for a name, type it on the keyboard and
 press Enter. Backspace deletes. The game's own letter grid still works with

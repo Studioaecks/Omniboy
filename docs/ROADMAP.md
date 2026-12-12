@@ -99,6 +99,11 @@ Two rules hold for every version:
       whole times the handheld's own size as fit, up to four, or as
       `OMNIBOY_3DS_SCALE` says (tried with a test program on a software
       graphics driver only).
+- [x] The 3D handheld's Circle Pad and direction buttons each have their
+      own controls: a controller's left stick is the Circle Pad, pushed as
+      far as the player pushes it, and its D-pad is the direction buttons;
+      on the keyboard the arrows and W A S D are the Circle Pad and I J K L
+      the direction buttons (not tried with a real controller or game).
 
 ## v3.0: Omniboy on a drive
 

@@ -700,6 +700,11 @@ fn a_program_for_the_3d_handheld_runs() {
     for _ in 0..5 {
         core.run_frame();
     }
+    // A controller's stick pushed part of the way.
+    core.set_stick_at(0.3, -0.6);
+    for _ in 0..5 {
+        core.run_frame();
+    }
 }
 
 /// Teaching a program for the 3D handheld, whose memory the core does not
