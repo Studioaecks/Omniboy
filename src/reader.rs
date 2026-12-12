@@ -635,9 +635,16 @@ fn keys_under(key: &str, listing: &str) -> Vec<String> {
 /// From the output of `reg query ... /v PortName`: the port, such as COM5.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn port_name(listing: &str) -> Option<String> {
+    value_named("PortName", listing)
+}
+
+/// From the output of `reg query KEY /v NAME`: the first word of the text
+/// kept under that name.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn value_named(name: &str, listing: &str) -> Option<String> {
     listing.lines().find_map(|line| {
         let mut words = line.split_whitespace();
-        (words.next()?.eq_ignore_ascii_case("PortName") && words.next()? == "REG_SZ")
+        (words.next()?.eq_ignore_ascii_case(name) && words.next()? == "REG_SZ")
             .then(|| words.next().map(str::to_string))?
     })
 }
@@ -1480,6 +1487,57 @@ mod tests {
         assert_eq!(port_name(value), Some("COM5".into()));
         assert_eq!(
             port_name("ERROR: The system was unable to find the specified registry key or value."),
+            None
+        );
+    }
+
+    /// The test above reads registry listings written down by hand. This
+    /// one asks a real Windows, for keys and a value every Windows has,
+    /// and reads the answers the same way: it shows that what `reg` prints
+    /// today is what Omniboy expects. The answers go to the build log.
+    #[test]
+    #[cfg(windows)]
+    fn a_real_registry_answers_in_the_form_omniboy_reads() {
+        use std::io::Write;
+        let ask = |args: &[&str]| {
+            let out = std::process::Command::new("reg")
+                .arg("query")
+                .args(args)
+                .output()
+                .expect("reg runs");
+            String::from_utf8_lossy(&out.stdout).into_owned()
+        };
+        // The key the search starts from is one level below this one.
+        const ENUM: &str = r"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Enum";
+        let listing = ask(&[ENUM]);
+        let keys = keys_under(ENUM, &listing);
+        let _ = writeln!(
+            std::io::stderr(),
+            "reg query {ENUM} printed:\n{listing}\nread as the keys {keys:?}"
+        );
+        assert!(
+            keys.iter()
+                .any(|key| key.to_ascii_uppercase().ends_with(r"\ROOT")),
+            "{listing}"
+        );
+        assert!(keys.iter().all(|key| !key.ends_with(char::is_whitespace)));
+
+        const VERSION: &str = r"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion";
+        let listing = ask(&[VERSION, "/v", "SystemRoot"]);
+        let root = value_named("SystemRoot", &listing);
+        let _ = writeln!(
+            std::io::stderr(),
+            "reg query {VERSION} /v SystemRoot printed:\n{listing}\nread as {root:?}"
+        );
+        let expected = std::env::var("SystemRoot").expect("Windows names its folder");
+        assert!(
+            root.as_deref()
+                .is_some_and(|root| root.eq_ignore_ascii_case(&expected)),
+            "{listing}"
+        );
+        // A value that is not there is no value.
+        assert_eq!(
+            value_named("NoSuchValue", &ask(&[VERSION, "/v", "NoSuchValue"])),
             None
         );
     }
