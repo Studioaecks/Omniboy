@@ -65,6 +65,10 @@ Usage: omniboy [GAME FILE] [OPTIONS]
                        file onto the Omniboy window, or keep your games
                        in the games folder beside Omniboy and pick
                        one on the start screen.
+  --games FOLDER       Also list the games in FOLDER on the start screen,
+                       and those in the folders right inside it. Can be
+                       given more than once. A folder dropped onto the
+                       Omniboy window is listed from then on.
   --core PATH          Emulator core to use instead of the bundled one.
   --handoff MODE       What switching on the bedroom PC does:
                          desktop  step aside to this desktop (default)
@@ -135,6 +139,9 @@ struct Config {
     recent: Vec<PathBuf>,
     /// The serial port of the cartridge reader, when it has to be named.
     reader: Option<PathBuf>,
+    /// More folders whose games are listed on the start screen.
+    #[serde(default)]
+    folders: Vec<PathBuf>,
 }
 
 /// How many played games are remembered.
@@ -142,9 +149,9 @@ const RECENT_GAMES: usize = 12;
 /// Rows of the game list that fit on the start screen.
 const LIST_ROWS: usize = 8;
 
-/// The games to offer on the start screen: every game file in the `games`
-/// folder beside Omniboy, by name, then games played lately from elsewhere.
-fn list_games(folder: &Path, recent: &[PathBuf]) -> Vec<PathBuf> {
+/// The game files in a folder and in the folders right inside it, so a
+/// folder with one folder for each game or each system is taken whole.
+fn games_in(folder: &Path) -> Vec<PathBuf> {
     let is_game = |p: &Path| {
         p.extension()
             .and_then(|e| e.to_str())
@@ -154,13 +161,39 @@ fn list_games(folder: &Path, recent: &[PathBuf]) -> Vec<PathBuf> {
                     || library::EXTENSIONS_3D.contains(&e.as_str())
             })
     };
-    let mut games: Vec<PathBuf> = std::fs::read_dir(folder)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|p| is_game(p) && p.is_file())
-        .collect();
+    let inside = |folder: &Path| -> Vec<PathBuf> {
+        std::fs::read_dir(folder)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .collect()
+    };
+    let mut games = Vec::new();
+    for path in inside(folder) {
+        if path.is_dir() {
+            games.extend(
+                inside(&path)
+                    .into_iter()
+                    .filter(|p| is_game(p) && p.is_file()),
+            );
+        } else if is_game(&path) && path.is_file() {
+            games.push(path);
+        }
+    }
+    games
+}
+
+/// The games to offer on the start screen: every game file in `folders`,
+/// which begin with the `games` folder beside Omniboy, by name, then games
+/// played lately from elsewhere.
+fn list_games(folders: &[PathBuf], recent: &[PathBuf]) -> Vec<PathBuf> {
+    let mut games: Vec<PathBuf> = Vec::new();
+    for game in folders.iter().flat_map(|folder| games_in(folder)) {
+        if !games.contains(&game) {
+            games.push(game);
+        }
+    }
     games.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()));
     for p in recent {
         if !games.contains(p) && p.is_file() {
@@ -185,6 +218,8 @@ struct Options {
     read_cartridge: bool,
     /// The reader's serial port, when the player names it.
     reader: Option<PathBuf>,
+    /// More folders whose games are listed, for this run.
+    game_folders: Vec<PathBuf>,
 }
 
 fn parse_args() -> Result<Option<Options>> {
@@ -198,6 +233,7 @@ fn parse_args() -> Result<Option<Options>> {
         frames: None,
         read_cartridge: false,
         reader: None,
+        game_folders: Vec::new(),
     };
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
@@ -235,6 +271,9 @@ fn parse_args() -> Result<Option<Options>> {
                         .context("--frames needs a number above zero")?,
                 );
             }
+            Some("--games") => o
+                .game_folders
+                .push(args.next().context("--games needs a folder")?.into()),
             Some("--read-cartridge") => o.read_cartridge = true,
             Some("--reader") => {
                 o.reader = Some(args.next().context("--reader needs a port")?.into())
@@ -907,10 +946,44 @@ impl App {
         }
     }
 
+    /// The folders whose games are listed: the `games` folder beside
+    /// Omniboy, those named for this run and those added for good.
+    fn game_folders(&self) -> Vec<PathBuf> {
+        let mut folders = vec![self.places.games.clone()];
+        folders.extend(self.options.game_folders.iter().cloned());
+        folders.extend(self.config.folders.iter().cloned());
+        folders
+    }
+
+    /// A game file dropped on the window is played. A folder is added to
+    /// the folders whose games are listed, from now on.
+    fn dropped(&mut self, path: &Path, el: &ActiveEventLoop) {
+        if !path.is_dir() {
+            return self.load_game(path, el);
+        }
+        let found = games_in(path).len();
+        if found == 0 {
+            self.note = Some("There are no game files in that folder.".into());
+            return;
+        }
+        if !self.game_folders().iter().any(|folder| folder == path) {
+            self.config.folders.push(path.to_path_buf());
+            self.places.save_config(&self.config);
+        }
+        if matches!(self.screen, Screen::NeedGame) {
+            self.show_games();
+        }
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        self.note = Some(match found {
+            1 => format!("The game in \"{name}\" is in the list from now on."),
+            _ => format!("The {found} games in \"{name}\" are in the list from now on."),
+        });
+    }
+
     /// Goes to the start screen with a fresh list of games. The game played
     /// last is the one picked.
     fn show_games(&mut self) {
-        self.games = list_games(&self.places.games, &self.config.recent);
+        self.games = list_games(&self.game_folders(), &self.config.recent);
         self.locked = self.games.iter().map(|g| library::is_locked(g)).collect();
         self.pick = self
             .config
@@ -1751,7 +1824,7 @@ impl App {
                         if self.as_desktop {
                             "More games go in the games folder"
                         } else {
-                            "Drop a game file here to add it"
+                            "Drop a game or a folder of games here"
                         },
                     );
                     c.text_centred(below + 3 * line, scale, ui::SHADE, READER_HINT);
@@ -1953,7 +2026,7 @@ impl ApplicationHandler for App {
         }
         match event {
             WindowEvent::CloseRequested => self.quit(el),
-            WindowEvent::DroppedFile(path) => self.load_game(&path, el),
+            WindowEvent::DroppedFile(path) => self.dropped(&path, el),
             WindowEvent::Focused(true) => {
                 self.focused = true;
                 // Desktop mode: the player picked Omniboy again. The short
@@ -2266,12 +2339,38 @@ mod list_tests {
             elsewhere.join("old.gb"),
             elsewhere.join("gone.gb"),
         ];
-        let names: Vec<String> = list_games(&games, &recent)
-            .iter()
-            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
-            .collect();
-        assert_eq!(names, ["A one.gb", "b two.GBC", "c three.gba", "old.gb"]);
-        assert!(list_games(&dir.join("missing"), &[]).is_empty());
+        let names = |folders: &[PathBuf], recent: &[PathBuf]| -> Vec<String> {
+            list_games(folders, recent)
+                .iter()
+                .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+                .collect()
+        };
+        assert_eq!(
+            names(std::slice::from_ref(&games), &recent),
+            ["A one.gb", "b two.GBC", "c three.gba", "old.gb"]
+        );
+        assert!(list_games(&[dir.join("missing")], &[]).is_empty());
+
+        // More folders join the list, with the folders right inside them
+        // and no deeper, and a game is listed once however often its
+        // folder is named.
+        let more = dir.join("more");
+        std::fs::create_dir_all(more.join("Dual screen/deeper")).unwrap();
+        std::fs::write(more.join("Dual screen/b pearl.nds"), b"x").unwrap();
+        std::fs::write(more.join("Dual screen/deeper/hidden.nds"), b"x").unwrap();
+        std::fs::write(more.join("z last.3ds"), b"x").unwrap();
+        let folders = [games.clone(), more.clone(), dir.join("missing"), more];
+        assert_eq!(
+            names(&folders, &recent),
+            [
+                "A one.gb",
+                "b pearl.nds",
+                "b two.GBC",
+                "c three.gba",
+                "z last.3ds",
+                "old.gb"
+            ]
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

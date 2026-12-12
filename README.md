@@ -137,6 +137,13 @@ compatible with.
    the game you played last, and **Change game** in its menu brings the
    list back.
 
+   If your games already live somewhere else, drop that folder onto the
+   window: its games, and those in the folders right inside it, are in the
+   list from then on, and stay where they are. `--games FOLDER` lists a
+   folder for one run only. The folders added for good are the `folders`
+   line of `omniboy-data/config.toml`; take one out there to stop listing
+   it.
+
 Everything Omniboy writes (settings, saves) goes in an `omniboy-data` folder
 beside the program. The clock of games that have one is kept with the save. If a save file sits next to your game file, Omniboy
 copies it in on first start and never changes your original.
@@ -166,7 +173,7 @@ buttons when the naming screen closes.
 seconds of game time, and reports what happened: which system and core,
 whether the graphics card draws it, how fast it ran compared with full
 speed, and whether a picture and sound came out. Give it one game file or
-a folder of them:
+a folder of them (the folders right inside it are looked into as well):
 
 ```
 omniboy --try games
@@ -333,8 +340,8 @@ OMNIBOY_TEST_DS_CORE=/path/to/desmume_libretro.so \
 OMNIBOY_TEST_3DS_CORE=/path/to/azahar_libretro.so cargo test
 ```
 
-Copying a cartridge can be tried without a reader or a cartridge. On Linux
-or macOS, make a pair of connected ports with
+Copying a cartridge can be tried without a reader or a cartridge. On
+Linux, make a pair of connected ports with
 `socat -d -d pty,raw,echo=0 pty,raw,echo=0`, stand a pretend reader with a
 made-up cartridge on one with
 `cargo run --example pretend_reader -- /dev/pts/3`, and point Omniboy at

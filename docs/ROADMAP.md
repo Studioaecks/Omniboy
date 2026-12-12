@@ -62,6 +62,9 @@ Two rules hold for every version:
       its save, into the games folder. Read-only (tried against a pretend
       reader only, not yet with a real one).
 - Reading Game Boy Advance cartridges through the reader.
+- [x] Games that live elsewhere: a folder dropped on the window, or named
+      with `--games`, is listed on the start screen with the folders right
+      inside it, and its games stay where they are.
 - [x] Release packages that carry what a public release must: the licence
       texts of the emulator cores and where their source code is, the exact
       version of each core, and the licences of the Rust packages Omniboy

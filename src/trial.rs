@@ -49,12 +49,12 @@ type Lender<'a> = dyn FnMut() -> Option<Box<dyn retro::GlHost>> + 'a;
 
 impl Trial {
     /// The game files to try: each file given, and every game file in each
-    /// folder given.
+    /// folder given and in the folders right inside it.
     fn games(&self) -> Vec<PathBuf> {
         let mut games = Vec::new();
         for path in &self.wanted {
             if path.is_dir() {
-                games.extend(list_games(path, &[]));
+                games.extend(list_games(std::slice::from_ref(path), &[]));
             } else {
                 games.push(path.clone());
             }
