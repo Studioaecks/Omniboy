@@ -216,13 +216,24 @@ impl Trial {
             (w, h, colours.len())
         });
         let blank = width == 0 || (colours <= 1 && looks.len() <= 1);
+        // A game of the 3D handheld may be drawn finer than the handheld
+        // did, when the screen has room and the graphics card draws it.
+        let finer = match session.info.platform {
+            Platform::DualScreen3D => width / 400,
+            _ => 1,
+        };
         lines.push((
             "picture",
             if width == 0 {
                 "none came out".into()
             } else {
                 format!(
-                    "{width} x {height}, {colours} colours at the end, {} different pictures in {} looks{}",
+                    "{width} x {height}{}, {colours} colours at the end, {} different pictures in {} looks{}",
+                    if finer > 1 {
+                        format!(" ({finer} times the handheld's own size)")
+                    } else {
+                        String::new()
+                    },
                     looks.len(),
                     ran / LOOK_EVERY,
                     if blank { ": nothing was drawn" } else { "" }
@@ -255,6 +266,13 @@ impl Trial {
             }
             .into(),
         ));
+        if slow && finer > 1 {
+            lines.push((
+                "advice",
+                "set OMNIBOY_3DS_SCALE=1 to draw it at the handheld's own size, which is faster"
+                    .into(),
+            ));
+        }
         (lines, !blank)
     }
 }

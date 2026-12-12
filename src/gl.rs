@@ -22,8 +22,15 @@ use winit::event_loop::ActiveEventLoop;
 use winit::raw_window_handle::HasWindowHandle;
 use winit::window::Window;
 
+/// The two screens of the 3D handheld, one above the other.
+const PICTURE_3D: (u32, u32) = (400, 480);
+/// The finest Omniboy picks by itself. Finer than this costs more than it
+/// shows on the screens there are.
+const FINEST_BY_ITSELF: u32 = 4;
+
 pub struct Lent {
     version: (u32, u32),
+    fineness: u32,
     // Dropped in this order: the context and surface before their window.
     context: PossiblyCurrentContext,
     surface: Surface<WindowSurface>,
@@ -35,6 +42,14 @@ impl Lent {
     /// Makes the hidden window and the newest core-profile context the
     /// graphics driver offers, down to version 3.3.
     pub fn new(el: &ActiveEventLoop) -> Result<Lent> {
+        // The screen the game will fill decides how fine it is drawn.
+        let fineness = el
+            .primary_monitor()
+            .or_else(|| el.available_monitors().next())
+            .map_or(1, |monitor| {
+                let size = monitor.size();
+                omniboy::ui::fineness((size.width, size.height), PICTURE_3D, FINEST_BY_ITSELF)
+            });
         let attributes = Window::default_attributes()
             .with_title("Omniboy graphics")
             .with_visible(false)
@@ -85,6 +100,7 @@ impl Lent {
             }
             return Ok(Lent {
                 version: (version[0].max(0) as u32, version[1].max(0) as u32),
+                fineness,
                 context,
                 surface,
                 display,
@@ -106,5 +122,9 @@ impl GlHost for Lent {
 
     fn version(&self) -> (u32, u32) {
         self.version
+    }
+
+    fn fineness(&self) -> u32 {
+        self.fineness
     }
 }

@@ -10,6 +10,15 @@ pub const YELLOW: u32 = 0xF8D030;
 pub const CREAM: u32 = 0xFFF6D5;
 pub const SHADE: u32 = 0x8A6F1E;
 
+/// How many times finer than its own size a picture of `picture` pixels
+/// can be drawn on a screen of `screen` pixels and still fit: whole
+/// times only, at least once and at most `most` times.
+pub fn fineness(screen: (u32, u32), picture: (u32, u32), most: u32) -> u32 {
+    (screen.0 / picture.0.max(1))
+        .min(screen.1 / picture.1.max(1))
+        .clamp(1, most.max(1))
+}
+
 /// How a game picture is fitted into the window.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Fit {
@@ -216,6 +225,31 @@ fn dim(colour: u32, brightness: u32) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_picture_is_drawn_as_fine_as_fits_the_screen_whole_times() {
+        use super::fineness;
+        let handheld = (400, 480);
+        assert_eq!(fineness((1366, 768), handheld, 4), 1);
+        assert_eq!(fineness((1920, 1080), handheld, 4), 2);
+        assert_eq!(fineness((2560, 1440), handheld, 4), 3);
+        assert_eq!(fineness((3840, 2160), handheld, 4), 4);
+        assert_eq!(
+            fineness((7680, 4320), handheld, 4),
+            4,
+            "never finer than asked"
+        );
+        assert_eq!(
+            fineness((320, 240), handheld, 4),
+            1,
+            "never less than its own size"
+        );
+        assert_eq!(
+            fineness((1080, 1920), handheld, 4),
+            2,
+            "a screen on its side"
+        );
+    }
+
     use super::*;
 
     #[test]

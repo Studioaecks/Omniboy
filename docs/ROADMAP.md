@@ -95,7 +95,10 @@ Two rules hold for every version:
 - [x] A picture that fills small screens: games drawn in 3D are fitted to
       the whole window and smoothed. Pixel-art games keep whole-number
       sizes.
-- Drawing games of the 3D handheld at a finer resolution on large screens.
+- [x] Games of the 3D handheld are drawn finer on large screens: as many
+      whole times the handheld's own size as fit, up to four, or as
+      `OMNIBOY_3DS_SCALE` says (tried with a test program on a software
+      graphics driver only).
 
 ## v3.0: Omniboy on a drive
 

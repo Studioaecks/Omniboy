@@ -39,6 +39,12 @@ test program, not with a real game. Two things to know:
   **Teach the PC**. The core for these games does not show Omniboy the
   game's memory, so for them Omniboy learns the PC from the picture on
   the screen alone.
+- On a large screen they are drawn finer than the handheld drew them: as
+  many whole times its own size as fit the screen, up to four (twice on a
+  1920 x 1080 screen). That asks more of the graphics card. If a game
+  runs slowly, set the environment variable `OMNIBOY_3DS_SCALE=1` for the
+  handheld's own size; a number up to 8 asks for that many times.
+  `omniboy --try` reports the size and the speed.
 
 Any other Game Boy, Color or Advance game runs too, without the PC. More
 games follow by adding small profile files, see [profiles](profiles).

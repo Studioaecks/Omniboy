@@ -181,6 +181,12 @@ pub trait GlHost {
     fn proc_address(&self, name: &CStr) -> *const c_void;
     /// The OpenGL version of the context, as (major, minor).
     fn version(&self) -> (u32, u32);
+    /// How many times finer than its own small picture a core may draw,
+    /// if it can: the screen has room for that many of its pixels each
+    /// way.
+    fn fineness(&self) -> u32 {
+        1
+    }
 }
 
 /// What a core asked for with its hardware rendering request.
@@ -389,6 +395,8 @@ struct Shared {
     gl_offered: bool,
     /// The OpenGL version of that context.
     gl_version: (u32, u32),
+    /// How many times finer than its own size the core may draw.
+    fineness: u32,
     /// What the core wanted the player to read, oldest first.
     messages: Vec<String>,
     hw_wanted: Option<HwWanted>,
@@ -415,6 +423,21 @@ const CORE_OPTIONS: [(&CStr, &CStr); 5] = [
     (c"desmume_pointer_type", c"touch"),
     (c"desmume_cpu_mode", c"jit"),
 ];
+
+/// The finest a core is asked to draw: this many times its own size.
+pub const FINEST: u32 = 8;
+
+/// How many times finer than its own size the player wants games of the 3D
+/// handheld drawn, when they said so by setting OMNIBOY_3DS_SCALE (1 is
+/// the handheld's own size).
+pub fn fineness_wanted() -> Option<u32> {
+    let wanted = std::env::var("OMNIBOY_3DS_SCALE").ok()?;
+    wanted
+        .trim()
+        .parse()
+        .ok()
+        .filter(|n| (1..=FINEST).contains(n))
+}
 
 /// True when the player asked for the dual-screen core to draw with the
 /// graphics card, by setting OMNIBOY_DS_OPENGL.
@@ -545,6 +568,21 @@ unsafe extern "C" fn on_environment(cmd: c_uint, data: *mut c_void) -> bool {
                     c"Software"
                 }
                 .as_ptr();
+                return true;
+            }
+            if key == c"citra_resolution_factor" {
+                // Only the graphics card draws finer. Left to draw by
+                // itself, the core keeps to its own size.
+                const TIMES: [&CStr; FINEST as usize] =
+                    [c"1", c"2", c"3", c"4", c"5", c"6", c"7", c"8"];
+                let fine = with_shared(|s| {
+                    if s.gl_offered && s.gl_version >= (4, 3) {
+                        s.fineness.clamp(1, FINEST)
+                    } else {
+                        1
+                    }
+                });
+                var.value = TIMES[fine.unwrap_or(1) as usize - 1].as_ptr();
                 return true;
             }
             match CORE_OPTIONS.iter().find(|(k, _)| *k == key) {
@@ -770,6 +808,9 @@ impl Core {
                 save_dir: CString::new(data_dir.join("saves").to_string_lossy().as_bytes())?,
                 gl_offered: gl.is_some(),
                 gl_version: gl.as_ref().map_or((0, 0), |g| g.version()),
+                fineness: fineness_wanted()
+                    .or(gl.as_ref().map(|g| g.fineness()))
+                    .unwrap_or(1),
                 messages: Vec::new(),
                 hw_wanted: None,
                 hw: None,
