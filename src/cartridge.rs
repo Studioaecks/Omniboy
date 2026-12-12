@@ -15,7 +15,8 @@ pub struct Outcome {
     pub lines: Vec<String>,
 }
 
-/// Where the conversation with the reader is written down.
+/// Where the search for the reader and the conversation with it are
+/// written down.
 pub fn log_file(data: &Path) -> PathBuf {
     data.join("reader-log.txt")
 }
@@ -37,18 +38,31 @@ pub fn read(
     port: Option<&Path>,
     progress: &mut dyn FnMut(Step, usize, usize),
 ) -> Result<Outcome, String> {
-    let mut operator = Operator::find(port).map_err(|problem| problem.to_string())?;
-    let path = operator.path.clone();
+    // The log is kept however it goes. When no reader is found, how the
+    // search went is all there is to go by. On a reader Omniboy has not
+    // met, the conversation shows where the two misunderstood each other.
+    let mut log = format!(
+        "Omniboy {} looking for the reader\n",
+        env!("CARGO_PKG_VERSION")
+    );
+    let mut search = Vec::new();
+    let found = Operator::find(port, &mut search);
+    for note in &search {
+        log.push_str(note);
+        log.push('\n');
+    }
+    let mut operator = match found {
+        Ok(operator) => operator,
+        Err(problem) => {
+            log.push_str(&format!("{problem}\n"));
+            let _ = std::fs::write(log_file(data), log);
+            return Err(problem.to_string());
+        }
+    };
+    log.push_str(&format!("At the reader on {}\n", operator.path.display()));
     let mut reader = Reader::new(&mut operator);
     let copied = reader.copy(progress);
 
-    // The conversation is kept either way: on a reader Omniboy has not
-    // met, it is what shows where the two misunderstood each other.
-    let mut log = format!(
-        "Omniboy {} at the reader on {}\n",
-        env!("CARGO_PKG_VERSION"),
-        path.display()
-    );
     for note in &reader.notes {
         log.push_str(note);
         log.push('\n');
@@ -142,7 +156,7 @@ pub fn run(games: &Path, data: &Path, port: Option<&Path>) -> bool {
         Err(problem) => {
             println!("{problem}");
             if log_file(data).exists() {
-                println!("What the reader said is in {}", log_file(data).display());
+                println!("How it went is written in {}", log_file(data).display());
             }
             false
         }

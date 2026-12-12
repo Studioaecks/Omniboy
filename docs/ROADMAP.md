@@ -60,7 +60,9 @@ Two rules hold for every version:
       key on the start screen, or `omniboy --read-cartridge`, copies the
       Game Boy or Game Boy Color cartridge in an Epilogue GB Operator, and
       its save, into the games folder. Read-only (tried against a pretend
-      reader only, not yet with a real one).
+      reader only, not yet with a real one). Omniboy finds the reader
+      by itself on Windows, Linux and macOS, and a log says where it
+      looked.
 - Reading Game Boy Advance cartridges through the reader.
 - [x] Games that live elsewhere: a folder dropped on the window, or named
       with `--games`, is listed on the start screen with the folders right

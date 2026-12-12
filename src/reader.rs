@@ -79,6 +79,12 @@ impl fmt::Display for Problem {
                 f,
                 "No GB Operator was found. Plug it in, and close the Playback app if it is open."
             ),
+            // Finding it on macOS has not been tried with a real reader.
+            Problem::NoReader if cfg!(target_os = "macos") => write!(
+                f,
+                "No GB Operator was found. Plug it in, and close the Playback app if it is open. \
+                 If it is plugged in, name its port with --reader, as the README shows."
+            ),
             Problem::NoReader => write!(
                 f,
                 "On this system Omniboy cannot find the GB Operator by itself. \
@@ -601,6 +607,16 @@ fn names_a_reader(key: &str) -> bool {
         .any(|(vendor, product)| key.starts_with(&format!("VID_{vendor:04X}&PID_{product:04X}")))
 }
 
+/// True for a key under `Enum\USB` that names any device with the vendor
+/// number of a known reader.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn shares_a_maker(key: &str) -> bool {
+    let key = key.to_ascii_uppercase();
+    KNOWN
+        .iter()
+        .any(|(vendor, _)| key.starts_with(&format!("VID_{vendor:04X}&")))
+}
+
 /// From the output of `reg query` on a key: the keys right under it.
 #[cfg_attr(not(windows), allow(dead_code))]
 fn keys_under(key: &str, listing: &str) -> Vec<String> {
@@ -628,42 +644,155 @@ fn port_name(listing: &str) -> Option<String> {
 
 /// The serial ports of known readers under a Linux `/sys/class/tty`.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn ports_in(sys: &Path, dev: &Path) -> Vec<PathBuf> {
-    let mut ports: Vec<PathBuf> = std::fs::read_dir(sys)
+fn ports_in(sys: &Path, dev: &Path, notes: &mut Vec<String>) -> Vec<PathBuf> {
+    let mut found: Vec<(PathBuf, (u16, u16))> = std::fs::read_dir(sys)
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|entry| {
+        .filter_map(|entry| {
             let number = |file: &str| {
                 std::fs::read_to_string(entry.path().join("device/..").join(file))
                     .ok()
                     .and_then(|text| u16::from_str_radix(text.trim(), 16).ok())
             };
-            match (number("idVendor"), number("idProduct")) {
-                (Some(vendor), Some(product)) => KNOWN.contains(&(vendor, product)),
-                _ => false,
-            }
+            Some((
+                dev.join(entry.file_name()),
+                (number("idVendor")?, number("idProduct")?),
+            ))
         })
-        .map(|entry| dev.join(entry.file_name()))
         .collect();
-    ports.sort();
+    found.sort();
+    notes.push(format!(
+        "Looked in {} for serial ports of USB devices: {}",
+        sys.display(),
+        found.len()
+    ));
+    let mut ports = Vec::new();
+    for (port, ids) in found {
+        notes.push(port_note(&port, ids));
+        if KNOWN.contains(&ids) {
+            ports.push(port);
+        }
+    }
+    ports
+}
+
+/// A line for the log about one serial port and the USB device behind it.
+/// A reader with a number Omniboy does not know yet shows up here.
+fn port_note(port: &Path, (vendor, product): (u16, u16)) -> String {
+    let what = if KNOWN.contains(&(vendor, product)) {
+        "the reader"
+    } else {
+        "not a reader Omniboy knows"
+    };
+    format!(
+        "{} is USB device {vendor:04x}:{product:04x}: {what}",
+        port.display()
+    )
+}
+
+/// From what macOS's `ioreg -r -c IOUSBHostDevice -l` lists: the serial
+/// ports of known readers.
+///
+/// The listing walks every USB device and all that hangs off it. Each
+/// thing begins with a line holding `+-o`, and its properties follow as
+/// `"name" = value`. A USB device, and each of its parts, states
+/// `idVendor` and `idProduct` as plain numbers. A serial port states the
+/// file to open as `IOCalloutDevice`. The port belongs to the last thing
+/// before it that stated both numbers, because a device is listed before
+/// what hangs off it.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn ports_listed(listing: &str, notes: &mut Vec<String>) -> Vec<PathBuf> {
+    /// The value of a property line with this name, without its quotes.
+    fn value<'a>(line: &'a str, name: &str) -> Option<&'a str> {
+        let (before, after) = line.split_once(" = ")?;
+        (before.trim_start_matches(['|', ' ']) == format!("\"{name}\""))
+            .then(|| after.trim().trim_matches('"'))
+    }
+    fn number(text: &str) -> Option<u16> {
+        match text.strip_prefix("0x") {
+            Some(hex) => u16::from_str_radix(hex, 16).ok(),
+            None => text.parse().ok(),
+        }
+    }
+    let mut ports = Vec::new();
+    let mut about = Vec::new();
+    let mut seen: Vec<PathBuf> = Vec::new();
+    let mut things = 0;
+    // Of the thing being listed, and of the last one that stated both.
+    let (mut vendor, mut product) = (None, None);
+    let mut owner = None;
+    for line in listing.lines() {
+        if line.contains("+-o ") {
+            things += 1;
+            (vendor, product) = (None, None);
+        } else if let Some(v) = value(line, "idVendor") {
+            vendor = number(v);
+        } else if let Some(v) = value(line, "idProduct") {
+            product = number(v);
+        } else if let Some(file) = value(line, "IOCalloutDevice") {
+            let port = PathBuf::from(file);
+            if !seen.contains(&port) {
+                seen.push(port.clone());
+                match owner {
+                    Some(ids) => {
+                        about.push(port_note(&port, ids));
+                        if KNOWN.contains(&ids) {
+                            ports.push(port);
+                        }
+                    }
+                    None => about.push(format!(
+                        "{} belongs to no USB device listed before it",
+                        port.display()
+                    )),
+                }
+            }
+            continue;
+        }
+        if let (Some(vendor), Some(product)) = (vendor, product) {
+            owner = Some((vendor, product));
+        }
+    }
+    notes.push(format!(
+        "Asked ioreg for the USB devices: {things} things listed, {} serial ports among them",
+        seen.len()
+    ));
+    notes.append(&mut about);
     ports
 }
 
 /// The serial ports that belong to a known reader, as far as this system
-/// lets Omniboy tell. On macOS it cannot tell, and the port has to be
-/// named.
-pub fn ports() -> Vec<PathBuf> {
+/// lets Omniboy tell. On other systems than Linux, Windows and macOS it
+/// cannot tell, and the port has to be named. `notes` is told what was
+/// looked at, for the log: when no reader is found, that is all there is
+/// to go by.
+pub fn ports(notes: &mut Vec<String>) -> Vec<PathBuf> {
     #[cfg(target_os = "linux")]
     {
-        ports_in(Path::new("/sys/class/tty"), Path::new("/dev"))
+        ports_in(Path::new("/sys/class/tty"), Path::new("/dev"), notes)
     }
     #[cfg(windows)]
     {
-        windows_ports()
+        windows_ports(notes)
     }
-    #[cfg(not(any(target_os = "linux", windows)))]
+    #[cfg(target_os = "macos")]
     {
+        match std::process::Command::new("ioreg")
+            .args(["-r", "-c", "IOUSBHostDevice", "-l"])
+            .output()
+        {
+            Ok(out) => ports_listed(&String::from_utf8_lossy(&out.stdout), notes),
+            Err(e) => {
+                notes.push(format!(
+                    "ioreg, which lists the USB devices, did not run: {e}"
+                ));
+                Vec::new()
+            }
+        }
+    }
+    #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
+    {
+        notes.push("On this system Omniboy does not know where to look for the reader".into());
         Vec::new()
     }
 }
@@ -671,7 +800,7 @@ pub fn ports() -> Vec<PathBuf> {
 /// On Windows the registry remembers which COM port each USB device was
 /// given. `reg` reads it, as it does for the account settings.
 #[cfg(windows)]
-fn windows_ports() -> Vec<PathBuf> {
+fn windows_ports(notes: &mut Vec<String>) -> Vec<PathBuf> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const USB: &str = r"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Enum\USB";
@@ -685,25 +814,49 @@ fn windows_ports() -> Vec<PathBuf> {
             .unwrap_or_default()
     };
     let mut ports = Vec::new();
-    for device in keys_under(USB, &query(&[USB])) {
-        if !names_a_reader(device.rsplit('\\').next().unwrap_or_default()) {
+    let devices = keys_under(USB, &query(&[USB]));
+    notes.push(format!(
+        "Looked in the registry under {USB}: {} USB devices known to this computer",
+        devices.len()
+    ));
+    for device in devices {
+        let name = device.rsplit('\\').next().unwrap_or_default();
+        if !names_a_reader(name) {
+            // A reader with a number Omniboy does not know yet would be
+            // one of its maker's.
+            if shares_a_maker(name) {
+                notes.push(format!("{name}: not a reader Omniboy knows"));
+            }
             continue;
         }
+        notes.push(format!("{name}: the reader"));
         // One key for each USB socket the reader was ever plugged into.
         for plugged in keys_under(&device, &query(&[&device])) {
             let parameters = format!(r"{plugged}\Device Parameters");
-            if let Some(port) = port_name(&query(&[&parameters, "/v", "PortName"])) {
-                let port = PathBuf::from(port);
-                if !ports.contains(&port) {
-                    ports.push(port);
+            let socket = plugged.rsplit('\\').next().unwrap_or_default();
+            match port_name(&query(&[&parameters, "/v", "PortName"])) {
+                Some(port) => {
+                    notes.push(format!("  plugged in at {socket}: it was given {port}"));
+                    let port = PathBuf::from(port);
+                    if !ports.contains(&port) {
+                        ports.push(port);
+                    }
                 }
+                None => notes.push(format!("  plugged in at {socket}: no port is named there")),
             }
         }
     }
     // Of those, the ones that are plugged in now.
     #[cfg(feature = "reader")]
-    if let Ok(present) = serial2::SerialPort::available_ports() {
-        ports.retain(|port| present.contains(port));
+    match serial2::SerialPort::available_ports() {
+        Ok(present) => {
+            let names: Vec<String> = present.iter().map(|p| p.display().to_string()).collect();
+            notes.push(format!("Serial ports here now: {}", names.join(", ")));
+            ports.retain(|port| present.contains(port));
+        }
+        Err(e) => notes.push(format!(
+            "The serial ports here now could not be listed: {e}"
+        )),
     }
     ports
 }
@@ -738,16 +891,32 @@ impl Operator {
     }
 
     /// Finds the reader and opens it. `named` is the port to use when the
-    /// player named one.
-    pub fn find(named: Option<&Path>) -> Result<Operator, Problem> {
-        if let Some(path) = named {
-            return Operator::open(path);
-        }
+    /// player named one. `notes` is told how the search went, for the log.
+    pub fn find(named: Option<&Path>, notes: &mut Vec<String>) -> Result<Operator, Problem> {
+        let found = match named {
+            Some(path) => {
+                notes.push(format!("The port was named: {}", path.display()));
+                vec![path.to_path_buf()]
+            }
+            None => ports(notes),
+        };
         let mut shut = None;
-        for path in ports() {
+        for path in found {
             match Operator::open(&path) {
-                Ok(reader) => return Ok(reader),
-                Err(problem) => shut = shut.or(Some(problem)),
+                Ok(reader) => {
+                    notes.push(format!("{} opened", path.display()));
+                    return Ok(reader);
+                }
+                Err(problem) => {
+                    // The system's own words. The advice that goes with
+                    // them follows once, at the end of the log.
+                    let why = match &problem {
+                        Problem::Shut(why) => why.clone(),
+                        other => other.to_string(),
+                    };
+                    notes.push(format!("{} did not open: {why}", path.display()));
+                    shut = shut.or(Some(problem));
+                }
             }
         }
         Err(shut.unwrap_or(Problem::NoReader))
@@ -1168,6 +1337,112 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// The listing is written after what `ioreg` prints, not taken from a
+    /// Mac with a reader plugged in: nobody has tried that yet.
+    #[test]
+    fn the_macos_device_listing_is_read_for_the_readers_port() {
+        let listing = r#"
++-o USB Receiver@14200000  <class IOUSBHostDevice, id 0x100000b1c, registered, matched, active, busy 0 (5 ms), retain 28>
+  | {
+  |   "idProduct" = 50475
+  |   "USB Product Name" = "USB Receiver"
+  |   "idVendor" = 1133
+  | }
+  |
+  +-o IOUSBHostInterface@0  <class IOUSBHostInterface, id 0x100000b21, registered, matched, active, busy 0 (2 ms), retain 9>
+      {
+        "idProduct" = 50475
+        "idVendor" = 1133
+      }
+
++-o Some Board@14300000  <class IOUSBHostDevice, id 0x100000c00, registered, matched, active, busy 0 (5 ms), retain 20>
+  | {
+  |   "idVendor" = 9025
+  |   "idProduct" = 67
+  | }
+  |
+  +-o AppleUSBACMData  <class AppleUSBACMData, id 0x100000c08, registered, matched, active, busy 0 (0 ms), retain 6>
+    | {
+    |   "IOClass" = "AppleUSBACMData"
+    | }
+    |
+    +-o IOSerialBSDClient  <class IOSerialBSDClient, id 0x100000c0b, registered, matched, active, busy 0 (0 ms), retain 5>
+        {
+          "IOTTYBaseName" = "usbmodem"
+          "IOCalloutDevice" = "/dev/cu.usbmodem14301"
+          "IODialinDevice" = "/dev/tty.usbmodem14301"
+        }
+
++-o GB Operator@14100000  <class IOUSBHostDevice, id 0x100000a1b, registered, matched, active, busy 0 (3 ms), retain 30>
+  | {
+  |   "sessionID" = 9876543210
+  |   "idProduct" = 4669
+  |   "bDeviceClass" = 2
+  |   "USB Product Name" = "GB Operator"
+  |   "IOPropertyMatch" = {"idVendor"=1,"idProduct"=2}
+  |   "idVendor" = 5840
+  | }
+  |
+  +-o IOUSBHostInterface@0  <class IOUSBHostInterface, id 0x100000a20, registered, matched, active, busy 0 (2 ms), retain 9>
+  | | {
+  | |   "idProduct" = 4669
+  | |   "idVendor" = 5840
+  | | }
+  | |
+  | +-o AppleUSBACMControl  <class AppleUSBACMControl, id 0x100000a25, registered, matched, active, busy 0 (0 ms), retain 6>
+  |     {
+  |       "IOClass" = "AppleUSBACMControl"
+  |     }
+  |
+  +-o IOUSBHostInterface@1  <class IOUSBHostInterface, id 0x100000a22, registered, matched, active, busy 0 (2 ms), retain 9>
+    | {
+    |   "idProduct" = 4669
+    |   "idVendor" = 5840
+    | }
+    |
+    +-o AppleUSBACMData  <class AppleUSBACMData, id 0x100000a28, registered, matched, active, busy 0 (0 ms), retain 6>
+      | {
+      |   "IOClass" = "AppleUSBACMData"
+      | }
+      |
+      +-o IOSerialBSDClient  <class IOSerialBSDClient, id 0x100000a2b, registered, matched, active, busy 0 (0 ms), retain 5>
+          {
+            "IOClass" = "IOSerialBSDClient"
+            "IOTTYBaseName" = "usbmodem"
+            "IOCalloutDevice" = "/dev/cu.usbmodem14101"
+            "IODialinDevice" = "/dev/tty.usbmodem14101"
+            "IOTTYDevice" = "usbmodem14101"
+          }
+"#;
+        // 5840:4669 is 16d0:123d, the reader. The board's port is not ours.
+        let mut notes = Vec::new();
+        assert_eq!(
+            ports_listed(listing, &mut notes),
+            [PathBuf::from("/dev/cu.usbmodem14101")]
+        );
+        // The log says what was looked at, the other board included: a
+        // reader with a number Omniboy does not know would show up so.
+        assert_eq!(
+            notes,
+            [
+                "Asked ioreg for the USB devices: 11 things listed, 2 serial ports among them",
+                "/dev/cu.usbmodem14301 is USB device 2341:0043: not a reader Omniboy knows",
+                "/dev/cu.usbmodem14101 is USB device 16d0:123d: the reader",
+            ]
+        );
+        // Listed twice, numbers in hex, the reader's first firmware: once.
+        let twice = listing.replace("5840", "0x1d50").replace("4669", "0x6018");
+        let twice = format!("{twice}{twice}");
+        assert_eq!(
+            ports_listed(&twice, &mut Vec::new()),
+            [PathBuf::from("/dev/cu.usbmodem14101")]
+        );
+        let mut notes = Vec::new();
+        assert!(ports_listed("", &mut notes).is_empty());
+        assert!(ports_listed("ioreg: error\n", &mut notes).is_empty());
+        assert_eq!(notes.len(), 2, "an empty listing is still noted");
+    }
+
     #[test]
     fn the_windows_registry_is_read_for_the_readers_port() {
         const USB: &str = r"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Enum\USB";
@@ -1194,6 +1469,13 @@ mod tests {
             [format!("{}\\5&2a3b&0&2", readers[0])]
         );
 
+        // A device of the reader's maker with a number Omniboy does not
+        // know is worth a line in the log; any other device is not.
+        assert!(shares_a_maker("VID_16D0&PID_FFFF"));
+        assert!(shares_a_maker("vid_1d50&pid_0001&mi_00"));
+        assert!(!shares_a_maker("VID_046D&PID_C52B"));
+        assert!(!shares_a_maker("ROOT_HUB30"));
+
         let value = "\r\nHKEY_LOCAL_MACHINE\\...\\Device Parameters\r\n    PortName    REG_SZ    COM5\r\n\r\n";
         assert_eq!(port_name(value), Some("COM5".into()));
         assert_eq!(
@@ -1218,10 +1500,20 @@ mod tests {
         port("ttyACM0", Some(("2341", "0043")));
         port("ttyACM2", Some(("1d50", "6018")));
         port("ttyS0", None);
+        let mut notes = Vec::new();
         assert_eq!(
-            ports_in(&dir, Path::new("/dev")),
+            ports_in(&dir, Path::new("/dev"), &mut notes),
             [PathBuf::from("/dev/ttyACM1"), PathBuf::from("/dev/ttyACM2")]
         );
+        // The log names every USB serial port, so a reader with a number
+        // Omniboy does not know can be told from no reader at all.
+        assert_eq!(notes.len(), 4, "{notes:?}");
+        assert!(notes[0].ends_with("for serial ports of USB devices: 3"));
+        assert_eq!(
+            notes[1],
+            "/dev/ttyACM0 is USB device 2341:0043: not a reader Omniboy knows"
+        );
+        assert_eq!(notes[2], "/dev/ttyACM1 is USB device 16d0:123d: the reader");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

@@ -27,7 +27,7 @@ Games for the 3D dual-screen handheld (`.3ds`, `.cci`, `.cxi` files: X, Y,
 Omega Ruby, Alpha Sapphire, Sun, Moon, Ultra Sun, Ultra Moon and any other)
 start too, drawn with the graphics card, with the picture fitted to the
 whole screen. This is the newest part and has only been tried with a small
-test program, not with a real game. Two things to know:
+test program, not with a real game. Three things to know:
 
 - The file must be a **decrypted** copy of your own cartridge. A copy
   straight off the cartridge is still encrypted and no emulator core can
@@ -89,15 +89,17 @@ save. From a terminal, `omniboy --read-cartridge` does the same and exits.
   second time if it does not add up. A cartridge that will not read
   cleanly usually wants its contacts cleaned.
 - Game Boy Advance cartridges are not read yet. Copy those with Playback.
-- The reader is a serial port to the computer and needs no driver. On
-  Windows and Linux, Omniboy finds it by itself. On Linux your account
-  must be allowed to use the port, which Epilogue's Linux setup page
-  explains (usually: add yourself to the `dialout` or `uucp` group). On
-  macOS, or if it is not found, name the port: `omniboy --read-cartridge
-  --reader /dev/cu.usbmodem1101` (or `COM5`, `/dev/ttyACM0`), or put
-  `reader = "COM5"` in `omniboy-data/config.toml` for the R key.
-- If something goes wrong, `omniboy-data/reader-log.txt` holds what
-  Omniboy and the reader said to each other. It holds no game data.
+- The reader is a serial port to the computer and needs no driver.
+  Omniboy finds it by itself (on macOS this has not been tried with a
+  real reader yet). On Linux your account must be allowed to use the
+  port, which Epilogue's Linux setup page explains (usually: add yourself
+  to the `dialout` or `uucp` group). If it is not found, name the port:
+  `omniboy --read-cartridge --reader /dev/cu.usbmodem1101` (or `COM5`,
+  `/dev/ttyACM0`), or put `reader = "COM5"` in
+  `omniboy-data/config.toml` for the R key.
+- If something goes wrong, `omniboy-data/reader-log.txt` holds where
+  Omniboy looked for the reader and what the two said to each other. It
+  holds no game data.
 
 Epilogue does not publish how the reader is spoken to. Omniboy follows
 what the [gbopyrator](https://github.com/N0ciple/gbopyrator) project and
