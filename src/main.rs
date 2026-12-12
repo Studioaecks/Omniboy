@@ -2897,7 +2897,13 @@ mod tests {
         // A folder takes one, and nothing is left behind in it.
         std::fs::create_dir_all(&dir).unwrap();
         can_keep_saves(&dir).unwrap();
-        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        // On Windows a program that looks at new files may hold the small
+        // file for a moment, and it is then left where it is.
+        let left = std::fs::read_dir(&dir).unwrap().count();
+        assert!(
+            left == 0 || (cfg!(windows) && left == 1),
+            "{left} files left"
+        );
         std::fs::remove_dir_all(&dir).ok();
     }
 
