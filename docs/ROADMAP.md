@@ -47,6 +47,10 @@ Two rules hold for every version:
 - [x] "Teach the PC": the player shows Omniboy the bedroom PC in a game,
       language or revision it has no profile for, and Omniboy learns it (not
       yet tried with a real game).
+- [x] Teach the PC also learns what the screen looks like while the PC is
+      on, so a game whose memory cannot be seen, or moves about, is still
+      recognised (tried with test programs on three cores, not with a real
+      game).
 - Built-in profiles for other languages of every supported game. These
   need a real dump of each to check against.
 - [x] Windows: a guided setup that creates a dedicated Omniboy account whose
@@ -72,11 +76,13 @@ Two rules hold for every version:
       Azahar core: they start, with both screens, the pen and the Circle
       Pad (tried with a test program only). Only decrypted dumps of the
       player's own cartridges; no console keys.
-- The bedroom PC in those games: the core publishes the game's memory
-  once, before the game has any, so Omniboy cannot watch it yet. Needs a
-  small change to the core, offered to its authors.
-- A picture that fills small screens: the 400 x 480 picture of the 3D
-  handheld only doubles on screens at least 960 pixels tall.
+- [x] The bedroom PC in those games, through Teach the PC. Their core does
+      not show Omniboy the game's memory, so the PC is learned from the
+      picture (tried with a test program only).
+- [x] A picture that fills small screens: games drawn in 3D are fitted to
+      the whole window and smoothed. Pixel-art games keep whole-number
+      sizes.
+- Drawing games of the 3D handheld at a finer resolution on large screens.
 
 ## v3.0: Omniboy on a drive
 

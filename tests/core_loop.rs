@@ -269,11 +269,13 @@ fn the_cartridge_clock_travels_with_the_save() {
 }
 
 /// Teaching against a real core: the six moments are staged by writing the
-/// working memory of the idle test program, the way a game would change it.
+/// working memory of the idle test program, the way a game would change
+/// it, and its video memory, so that the picture changes too.
 #[test]
-fn a_lesson_learns_the_pc_from_a_real_cores_memory() {
+fn a_lesson_learns_the_pc_from_a_real_cores_memory_and_picture() {
     use omniboy::library::{self, Platform};
-    use omniboy::teach::{self, Lesson, STEPS};
+    use omniboy::picture::Grid;
+    use omniboy::teach::{self, Eyes, Lesson, STEPS};
 
     let _turn = ONE_CORE.lock().unwrap_or_else(|e| e.into_inner());
     let Some(core_path) = std::env::var_os("OMNIBOY_TEST_CORE").map(PathBuf::from) else {
@@ -294,46 +296,105 @@ fn a_lesson_learns_the_pc_from_a_real_cores_memory() {
     const SWITCH: u32 = 0xD200;
     const PLACE: u32 = 0xD300;
     const TICKS: u32 = 0xD400;
-    // Each moment: room, switch byte, where the player stands.
-    let moments: [(u8, u8, u8); 6] = [
-        (5, 0x00, 1), // at the PC, off
-        (5, 0x21, 1), // PC on
-        (5, 0x00, 4), // a few steps away
-        (5, 0x01, 4), // the game's menu
-        (6, 0x00, 9), // outside
-        (5, 0x21, 1), // PC on again
+    // The screen is a grid of 20 by 18 tiles, each a square of the
+    // picture. Tile 1 is made solid dark and tile 2 striped, then the grid
+    // is filled the way a game would draw: a "room" pattern that depends
+    // on the room and scrolls with the player, and a "message" along the
+    // bottom rows.
+    for i in 0..16 {
+        assert!(core.write(0x8010 + i, 0xFF), "video memory can be written");
+        core.write(0x8020 + i, if i % 4 < 2 { 0xFF } else { 0x00 });
+    }
+    let draw = |core: &mut Core, room: u8, place: u8, message: bool| {
+        for row in 0..18u32 {
+            for col in 0..20u32 {
+                let tile = if message && row >= 14 {
+                    1
+                } else if room == 5 && (col + place as u32).is_multiple_of(5) {
+                    2
+                } else if room != 5 && (col + row) % 2 == 0 {
+                    1
+                } else {
+                    0
+                };
+                core.write(0x9800 + row * 32 + col, tile);
+            }
+        }
+    };
+    // Each moment: room, switch byte, where the player stands, message.
+    let moments: [(u8, u8, u8, bool); 6] = [
+        (5, 0x00, 1, false), // at the PC, off
+        (5, 0x21, 1, true),  // PC on
+        (5, 0x00, 4, false), // a few steps away
+        (5, 0x01, 4, false), // the game's menu
+        (6, 0x00, 9, false), // outside
+        (5, 0x21, 1, true),  // PC on again
     ];
     let mut lesson = Lesson::new(&info.platform);
     let mut ticks = 0u8;
-    for (step, (room, switch, place)) in moments.into_iter().enumerate() {
+    for (step, (room, switch, place, message)) in moments.into_iter().enumerate() {
         assert_eq!(lesson.step(), step);
         assert!(core.write(ROOM, room));
         assert!(core.write(SWITCH, switch));
         assert!(core.write(PLACE, place));
+        draw(&mut core, room, place, message);
         core.run_frame();
-        lesson.press(&|a, n| core.read_range(a, n));
+        core.run_frame();
+        lesson.press(&Eyes {
+            read: &|a, n| core.read_range(a, n),
+            look: &|| core.with_frame(Grid::of),
+        });
         loop {
             ticks = ticks.wrapping_add(1);
             core.write(TICKS, ticks);
             core.run_frame();
-            if lesson.frame(&|a, n| core.read_range(a, n)) {
+            let taken = lesson.frame(&Eyes {
+                read: &|a, n| core.read_range(a, n),
+                look: &|| core.with_frame(Grid::of),
+            });
+            if taken {
                 break;
             }
         }
     }
     assert_eq!(lesson.step(), STEPS.len());
-    let conditions = lesson.conditions().expect("the PC can be told apart");
-    let addrs: Vec<u32> = conditions.iter().map(|c| c.addr).collect();
+    let learned = lesson.learned().expect("the PC can be told apart");
+    let addrs: Vec<u32> = learned.conditions.iter().map(|c| c.addr).collect();
     assert_eq!(addrs, [ROOM, SWITCH]);
-    assert_eq!(conditions[1].mask, Some(0x20));
+    assert_eq!(learned.conditions[1].mask, Some(0x20));
+    let picture = learned.picture.as_ref().expect("the picture told it apart");
+    assert_eq!((picture.width, picture.height), (160, 144));
+    assert!(
+        picture.message.iter().all(|s| s[1] >= 14),
+        "message squares are in the bottom rows: {:?}",
+        picture.message
+    );
+    assert!(!picture.room.is_empty());
 
-    let profile = Profile::parse(&teach::profile_text(&info, &conditions)).unwrap();
+    let profile = Profile::parse(&teach::profile_text(&info, &learned)).unwrap();
+    let seen = |core: &Core| core.with_frame(|f, w, h| profile.pc_on.seen(f, w, h));
     assert!(profile.pc_on.holds(&|a| core.read(a)), "PC on in the room");
+    assert!(seen(&core), "and it looks like it");
     core.write(ROOM, 6);
     assert!(!profile.pc_on.holds(&|a| core.read(a)), "another room");
     core.write(ROOM, 5);
     core.write(SWITCH, 0x01);
     assert!(!profile.pc_on.holds(&|a| core.read(a)), "PC off");
+
+    // The picture alone: the message goes, comes back, and shows up in
+    // another place.
+    draw(&mut core, 5, 1, false);
+    core.run_frame();
+    core.run_frame();
+    assert!(!seen(&core), "no message");
+    draw(&mut core, 5, 1, true);
+    core.run_frame();
+    core.run_frame();
+    assert!(seen(&core), "the message again");
+    draw(&mut core, 6, 9, true);
+    core.run_frame();
+    core.run_frame();
+    assert!(!seen(&core), "the same message somewhere else");
 }
 
 /// A dual-screen program: the main processor paints the top 24 rows of the
@@ -639,4 +700,150 @@ fn a_program_for_the_3d_handheld_runs() {
     for _ in 0..5 {
         core.run_frame();
     }
+}
+
+/// Teaching a program for the 3D handheld, whose memory the core does not
+/// show: the six moments are staged by painting the video memory the test
+/// program shows on the upper screen, and the PC is learned from the
+/// picture alone. Needs OMNIBOY_TEST_3DS_CORE.
+#[test]
+fn a_program_for_the_3d_handheld_is_taught_by_its_picture() {
+    use omniboy::library;
+    use omniboy::picture::Grid;
+    use omniboy::teach::{self, Eyes, Lesson};
+
+    let _turn = ONE_CORE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(core_path) = std::env::var_os("OMNIBOY_TEST_3DS_CORE").map(PathBuf::from) else {
+        eprintln!("OMNIBOY_TEST_3DS_CORE is not set, skipping");
+        return;
+    };
+    let dir = std::env::temp_dir().join("omniboy-3ds-teach");
+    std::fs::create_dir_all(dir.join("saves")).unwrap();
+    let file = dir.join("omniboy-teach.3dsx");
+    std::fs::write(&file, tiny_3d_program()).unwrap();
+    let head = library::read_game(&file).unwrap();
+    let info = library::identify(&head, Some(&file));
+    let mut core = Core::start(&core_path, head, &file, &dir).unwrap();
+    for _ in 0..30 {
+        core.run_frame();
+    }
+
+    // The upper screen's picture lies on its side in video memory: 400
+    // lines of 240 pixels, each line one column of the screen from its
+    // bottom to its top, two bytes a pixel.
+    let fill = |core: &mut Core, x: (u32, u32), y: (u32, u32), colour: u16| {
+        for col in x.0..x.1 {
+            for row in y.0..y.1 {
+                let at = 0x1F00_0000 + col * 480 + (239 - row) * 2;
+                assert!(core.write(at, colour as u8));
+                core.write(at + 1, (colour >> 8) as u8);
+            }
+        }
+    };
+    const RED: u16 = 0xF800;
+    const GREEN: u16 = 0x07E0;
+    const YELLOW: u16 = 0xFFE0;
+    const GREY: u16 = 0x8410;
+    const WHITE: u16 = 0xFFFF;
+    #[derive(Clone, Copy, PartialEq)]
+    enum Box {
+        None,
+        Message,
+        Menu,
+    }
+    // The room is bands of colour that scroll with the player. Outside is
+    // plain green. A message is a white box along the bottom of the upper
+    // screen, the game's menu a grey box on its right.
+    let draw = |core: &mut Core, room: bool, place: u32, shown: Box| {
+        for band in 0..10 {
+            let colour = match (room, (band + place) % 3) {
+                (false, _) => GREEN,
+                (true, 0) => RED,
+                (true, 1) => YELLOW,
+                (true, _) => GREY,
+            };
+            fill(core, (band * 40, band * 40 + 40), (0, 240), colour);
+        }
+        match shown {
+            Box::None => {}
+            Box::Message => fill(core, (0, 400), (176, 240), WHITE),
+            Box::Menu => fill(core, (280, 400), (0, 160), 0x4208),
+        }
+    };
+    let moments = [
+        (true, 1, Box::None),    // at the PC, off
+        (true, 1, Box::Message), // PC on
+        (true, 5, Box::None),    // a few steps away
+        (true, 5, Box::Menu),    // the game's menu
+        (false, 0, Box::None),   // outside
+        (true, 1, Box::Message), // PC on again
+    ];
+    let mut lesson = Lesson::new(&info.platform);
+    for (room, place, shown) in moments {
+        draw(&mut core, room, place, shown);
+        core.run_frame();
+        core.run_frame();
+        lesson.press(&Eyes {
+            read: &|a, n| core.read_range(a, n),
+            look: &|| core.with_frame(Grid::of),
+        });
+        loop {
+            core.run_frame();
+            let taken = lesson.frame(&Eyes {
+                read: &|a, n| core.read_range(a, n),
+                look: &|| core.with_frame(Grid::of),
+            });
+            if taken {
+                break;
+            }
+        }
+    }
+    let learned = lesson.learned().expect("the picture tells the PC apart");
+    assert!(learned.conditions.is_empty(), "no memory to learn from");
+    let picture = learned.picture.as_ref().expect("a picture was learned");
+    assert_eq!((picture.width, picture.height), (400, 480));
+    assert!(
+        picture.message.iter().all(|s| (22..30).contains(&s[1])),
+        "the message is at the bottom of the upper screen: {:?}",
+        picture.message
+    );
+    assert!(
+        picture.room.iter().all(|s| s[1] < 22),
+        "the room is above the message, and the lower screen never changed"
+    );
+    assert!(picture.room.len() > 20);
+
+    let text = teach::profile_text(&info, &learned);
+    let profile = Profile::parse(&text).unwrap();
+    assert_eq!(profile.platform, "3ds");
+    let on = |core: &Core| {
+        profile.pc_on.holds(&|a| core.read(a))
+            || core.with_frame(|f, w, h| profile.pc_on.seen(f, w, h))
+    };
+    let mut watcher = Watcher::new(profile.pc_on.settle);
+    let mut fired = 0;
+    let mut show = |core: &mut Core, room: bool, place: u32, shown: Box| {
+        draw(core, room, place, shown);
+        for _ in 0..30 {
+            core.run_frame();
+            if watcher.update(on(core)) {
+                fired += 1;
+            }
+        }
+        on(core)
+    };
+    // It is on right now, which counts as the first time.
+    assert!(show(&mut core, true, 1, Box::Message), "PC on in the room");
+    assert!(!show(&mut core, true, 1, Box::None), "PC off");
+    assert!(!show(&mut core, true, 5, Box::Menu), "the game's menu");
+    assert!(
+        !show(&mut core, false, 0, Box::Message),
+        "the same message outside"
+    );
+    assert!(
+        !show(&mut core, true, 2, Box::Message),
+        "the message elsewhere in the room"
+    );
+    assert!(show(&mut core, true, 1, Box::Message), "PC on again");
+    assert_eq!(fired, 2, "once each time the PC was switched on");
 }

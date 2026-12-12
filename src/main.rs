@@ -12,11 +12,12 @@ mod gl;
 use anyhow::{Context as _, Result, bail};
 use omniboy::handoff::{self, Mode, account};
 use omniboy::library::{self, Match, Platform};
+use omniboy::picture::Grid;
 use omniboy::profile::{Profile, Watcher};
 use omniboy::retro::{self, Core, pad};
 use omniboy::teach::{self, Lesson};
 use omniboy::typing::Typist;
-use omniboy::ui::{self, Canvas};
+use omniboy::ui::{self, Canvas, Fit};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::num::NonZeroU32;
@@ -314,14 +315,17 @@ impl Session {
             bail!("that does not look like a game Omniboy can play");
         }
         if info.locked {
-            bail!("Encrypted game: use a decrypted copy");
+            bail!(
+                "This copy of the game is still encrypted. Make a decrypted copy \
+                 on your own console, then try again."
+            );
         }
         let mut profiles = Profile::built_in();
         let built_in = profiles.len();
         profiles.extend(learned_profiles(&places.data.join("profiles")));
         let found = library::find_profile(&info, &profiles);
-        let teachable = !teach::regions(&info.platform).is_empty()
-            && !matches!(&found, Some((p, Match::Exact))
+        // Any game can be taught, by its memory, its picture or both.
+        let teachable = !matches!(&found, Some((p, Match::Exact))
             if profiles[..built_in].iter().any(|b| b.id == p.id));
         let label = match &found {
             Some((p, Match::Exact)) => p.label.clone(),
@@ -458,9 +462,24 @@ impl Session {
 
     fn pc_is_on(&self) -> bool {
         match &self.profile {
-            Some(p) => p.pc_on.holds(&|addr| self.core.read(addr)),
+            // The memory says so, or for a taught game the picture does.
+            Some(p) => {
+                p.pc_on.holds(&|addr| self.core.read(addr))
+                    || (p.pc_on.picture.is_some()
+                        && self
+                            .core
+                            .with_frame(|frame, w, h| p.pc_on.seen(frame, w, h)))
+            }
             None => false,
         }
+    }
+
+    /// What a lesson looks at in this game.
+    fn eyes(&self) -> (impl Fn(u32, u32) -> Vec<u8> + '_, impl Fn() -> Grid + '_) {
+        (
+            |addr, len| self.core.read_range(addr, len),
+            || self.core.with_frame(Grid::of),
+        )
     }
 }
 
@@ -697,6 +716,9 @@ struct App {
     screen: Screen,
     /// The games on the start screen, and which one is picked.
     games: Vec<PathBuf>,
+    /// For each of them: true when the file is a copy no core can run as
+    /// it is, because it is still encrypted.
+    locked: Vec<bool>,
     pick: usize,
     /// A line for the player: an error, or a hint.
     note: Option<String>,
@@ -777,6 +799,7 @@ impl App {
     /// last is the one picked.
     fn show_games(&mut self) {
         self.games = list_games(&self.places.games, &self.config.recent);
+        self.locked = self.games.iter().map(|g| library::is_locked(g)).collect();
         self.pick = self
             .config
             .game
@@ -884,12 +907,18 @@ impl App {
                 let Some(s) = self.session.as_mut() else {
                     return;
                 };
-                if let Some(lesson) = self.lesson.as_mut()
-                    && lesson.frame(&|addr, len| s.core.read_range(addr, len))
-                    && lesson.is_done()
-                {
-                    self.finish_lesson();
-                    return;
+                if let Some(lesson) = self.lesson.as_mut() {
+                    let taken = {
+                        let (read, look) = s.eyes();
+                        lesson.frame(&teach::Eyes {
+                            read: &read,
+                            look: &look,
+                        })
+                    };
+                    if taken && lesson.is_done() {
+                        self.finish_lesson();
+                        return;
+                    }
                 }
                 let on = s.pc_is_on();
                 if s.watcher.update(on) {
@@ -1110,8 +1139,29 @@ impl App {
     fn picture(&self) -> Option<(f64, f64, f64, f64)> {
         let size = self.gfx.as_ref()?.window.inner_size();
         let (fw, fh) = self.session.as_ref()?.core.with_frame(|_, w, h| (w, h));
-        let (x, y, w, h) = ui::picture_rect(size.width as usize, size.height as usize, fw, fh)?;
+        let (width, height) = (size.width as usize, size.height as usize);
+        let banner = self.banner(width, height);
+        let (x, y, w, h) = ui::picture_rect(width, height, fw, fh, self.fit(), banner)?;
         Some((x as f64, y as f64, w as f64, h as f64))
+    }
+
+    /// Rows at the top of the window the game picture stays out of: during
+    /// a lesson, the strip that says what to show next.
+    fn banner(&self, width: usize, height: usize) -> usize {
+        if self.lesson.is_some() && matches!(self.screen, Screen::Playing) {
+            ui::banner_height(width, height)
+        } else {
+            0
+        }
+    }
+
+    /// How the running game's picture is fitted into the window. Games
+    /// drawn in 3D fill it. Pixel art keeps whole-number sizes.
+    fn fit(&self) -> Fit {
+        match self.session.as_ref().map(|s| &s.info.platform) {
+            Some(Platform::DualScreen3D) => Fit::Fill,
+            _ => Fit::Whole,
+        }
     }
 
     /// True when the menu should offer to teach this game's PC.
@@ -1130,12 +1180,24 @@ impl App {
             selected: 0,
             confirm: None,
         };
-        let Some(conditions) = lesson.conditions() else {
+        let Some(learned) = lesson.learned() else {
             s.profile = self.set_aside.take();
             self.note = Some("The PC could not be told apart. Try once more.".into());
             return;
         };
-        let text = teach::profile_text(&s.info, &conditions);
+        report!(
+            "learned the PC: {} memory conditions, {}",
+            learned.conditions.len(),
+            match &learned.picture {
+                Some(p) => format!(
+                    "{} message and {} room squares of the picture",
+                    p.message.len(),
+                    p.room.len()
+                ),
+                None => "nothing from the picture".into(),
+            }
+        );
+        let text = teach::profile_text(&s.info, &learned);
         let profile = match Profile::parse(&text) {
             Ok(p) => p,
             Err(e) => {
@@ -1284,7 +1346,11 @@ impl App {
             }
             Screen::Playing if code == KeyCode::F9 => {
                 if let (Some(lesson), Some(s)) = (self.lesson.as_mut(), self.session.as_ref()) {
-                    lesson.press(&|addr, len| s.core.read_range(addr, len));
+                    let (read, look) = s.eyes();
+                    lesson.press(&teach::Eyes {
+                        read: &read,
+                        look: &look,
+                    });
                 }
             }
             Screen::Playing if code == KeyCode::Escape => {
@@ -1401,6 +1467,12 @@ impl App {
 
     fn draw(&mut self) -> Result<()> {
         let teachable = self.teachable();
+        let picture_fit = self.fit();
+        let banner = self
+            .gfx
+            .as_ref()
+            .map(|g| g.window.inner_size())
+            .map_or(0, |s| self.banner(s.width as usize, s.height as usize));
         let Some(g) = self.gfx.as_mut() else {
             return Ok(());
         };
@@ -1416,7 +1488,7 @@ impl App {
             height: size.height as usize,
         };
         let scale = c.text_scale();
-        let line = 12 * scale;
+        let line = ui::line_height(scale);
 
         let brightness = match self.screen {
             Screen::Leaving { frame } => 256 - 256 * frame.min(FADE_FRAMES) / FADE_FRAMES,
@@ -1428,7 +1500,7 @@ impl App {
         match &self.session {
             Some(s) => s
                 .core
-                .with_frame(|frame, fw, fh| c.game(frame, fw, fh, brightness)),
+                .with_frame(|frame, fw, fh| c.game(frame, fw, fh, brightness, picture_fit, banner)),
             None => c.fill(ui::INK),
         }
 
@@ -1485,13 +1557,14 @@ impl App {
                             .file_stem()
                             .map(|n| n.to_string_lossy().into_owned())
                             .unwrap_or_default();
-                        c.text(
-                            left + 3 * 8 * scale,
-                            y,
-                            scale,
-                            colour,
-                            &fit(&name, max.min(30)),
-                        );
+                        let width = max.min(30);
+                        let name = if self.locked.get(first + row) == Some(&true) {
+                            const MARK: &str = " (encrypted)";
+                            fit(&name, width.saturating_sub(MARK.len())) + MARK
+                        } else {
+                            fit(&name, width)
+                        };
+                        c.text(left + 3 * 8 * scale, y, scale, colour, &name);
                     }
                     let below = top + (5 + rows as i32) * line;
                     let more = self.games.len() - rows;
@@ -1586,17 +1659,39 @@ impl App {
         if let Some(note) = &self.note
             && matches!(self.screen, Screen::NeedGame | Screen::Menu { .. })
         {
+            // Up to three lines along the bottom, on a strip of their own
+            // so they can be read over whatever is there.
             let max = (c.width as i32 / (8 * scale)).max(8) as usize;
-            c.text_centred(
-                c.height as i32 - 2 * line,
-                scale,
-                ui::YELLOW,
-                &fit(note, max - 2),
-            );
+            let lines = wrap(note, max - 2, 3);
+            let top = c.height as i32 - (lines.len() as i32 + 1) * line;
+            c.rect(0, top - line / 2, c.width as i32, c.height as i32, ui::INK);
+            for (i, text) in lines.iter().enumerate() {
+                c.text_centred(top + i as i32 * line, scale, ui::YELLOW, text);
+            }
         }
         buffer.present().map_err(|e| anyhow::anyhow!("{e}"))?;
         Ok(())
     }
+}
+
+/// Breaks text into at most `most` lines of at most `max` characters, at
+/// spaces where it can. What does not fit is cut off with dots.
+fn wrap(text: &str, max: usize, most: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut words = fit(text, usize::MAX);
+    while !words.is_empty() && lines.len() < most {
+        let rest = words.trim_start();
+        if rest.len() <= max || lines.len() + 1 == most {
+            lines.push(fit(rest, max));
+            break;
+        }
+        // The last space that still leaves the line short enough, or a
+        // hard cut inside a word longer than a line.
+        let cut = rest[..=max].rfind(' ').filter(|&at| at > 0).unwrap_or(max);
+        lines.push(rest[..cut].trim_end().to_string());
+        words = rest[cut..].to_string();
+    }
+    lines
 }
 
 /// Shortens text to at most `max` characters. The built-in font only has
@@ -1799,6 +1894,7 @@ fn main() -> Result<()> {
         session: None,
         screen: Screen::NeedGame,
         games: Vec::new(),
+        locked: Vec::new(),
         pick: 0,
         note: None,
         keys: 0,
@@ -1866,6 +1962,28 @@ mod tests {
         assert_eq!(m.buttons(), 1 << pad::B);
         m.button(MouseButton::Right, false);
         assert_eq!(m.buttons(), 0);
+    }
+
+    #[test]
+    fn a_long_note_is_broken_into_lines_at_spaces() {
+        let note = "This copy of the game is still encrypted. Make a decrypted copy \
+                    on your own console, then try again.";
+        let lines = wrap(note, 40, 3);
+        assert_eq!(
+            lines,
+            [
+                "This copy of the game is still",
+                "encrypted. Make a decrypted copy on your",
+                "own console, then try again."
+            ]
+        );
+        assert!(lines.iter().all(|l| l.len() <= 40));
+        assert_eq!(wrap("Short.", 40, 3), ["Short."]);
+        assert_eq!(wrap("", 40, 3), Vec::<String>::new());
+        // What does not fit in the lines there are is cut off.
+        assert_eq!(wrap("one two three four", 9, 2), ["one two", "three ..."]);
+        // A word longer than a line is cut where the line ends.
+        assert_eq!(wrap("abcdefghijkl mn", 5, 3), ["abcde", "fghij", "kl mn"]);
     }
 
     #[test]

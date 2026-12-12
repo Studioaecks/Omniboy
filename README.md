@@ -25,16 +25,20 @@ a real game yet.
 
 Games for the 3D dual-screen handheld (`.3ds`, `.cci`, `.cxi` files: X, Y,
 Omega Ruby, Alpha Sapphire, Sun, Moon, Ultra Sun, Ultra Moon and any other)
-start too, drawn with the graphics card. This is the newest part and has
-only been tried with a small test program, not with a real game. Two
-limits for now:
+start too, drawn with the graphics card, with the picture fitted to the
+whole screen. This is the newest part and has only been tried with a small
+test program, not with a real game. Two things to know:
 
 - The file must be a **decrypted** copy of your own cartridge. A copy
-  straight off the cartridge is still encrypted, and Omniboy says so
-  instead of starting it. Omniboy holds no console keys and takes none
-  from other programs.
-- These games have no bedroom PC in Omniboy yet, and Teach the PC is not
-  offered for them: the core does not yet show Omniboy the game's memory.
+  straight off the cartridge is still encrypted and no emulator core can
+  run it. Omniboy marks such a file "(encrypted)" in its game list and
+  says so instead of starting it. Decrypting is done on your own console,
+  with that console's own keys. Omniboy holds no console keys and takes
+  none from other programs.
+- Their bedroom PC is not built in either: show it to Omniboy once with
+  **Teach the PC**. The core for these games does not show Omniboy the
+  game's memory, so for them Omniboy learns the PC from the picture on
+  the screen alone.
 
 Any other Game Boy, Color or Advance game runs too, without the PC. More
 games follow by adding small profile files, see [profiles](profiles).
@@ -211,11 +215,27 @@ pressing F9 at each one:
 5. outside the room
 6. back at the PC, switched on again
 
-Omniboy compares the game's working memory across those moments and keeps
-the few places that tell "the PC in my room is on" apart from the rest.
+Omniboy compares two things across those moments and keeps what tells
+"the PC in my room is on" apart from the rest:
+
+- the game's working memory, where the core shows it: a few places whose
+  numbers change with the PC and with the room,
+- the picture on the screen: the squares the PC's message fills, and
+  squares of the room around it, each remembered as one average colour.
+
+Afterwards the PC counts as on when either says so. The picture is what
+makes this work for games whose memory Omniboy cannot see, and for games
+that keep moving their memory about. It also means the lesson is tied to
+how the game looked: if you change the text box style or the text
+language in the game's options, teach again.
+
+If the room in your game has no PC, anything in it that shows a message
+when you look at it can stand in for one. Keep the game still while
+Omniboy looks, which takes about a second at each moment.
+
 Esc stops the lesson and changes nothing. What it learns is one small text
-file of addresses and numbers in `omniboy-data/profiles`. Delete the file
-to forget it, or teach again to replace it.
+file of addresses, screen squares and numbers in `omniboy-data/profiles`.
+Delete the file to forget it, or teach again to replace it.
 
 A taught game gets the PC handoff. Typing names on the keyboard is only
 there for the built-in games.
@@ -246,6 +266,7 @@ OMNIBOY_TEST_CORE=/path/to/mgba_libretro.so cargo test
 | Core host | `src/retro.rs` | Loads an emulator core through the libretro interface and gives it a screen, sound, buttons and a save file. |
 | Game library | `src/library.rs` | Recognises the game file by SHA-1 and by its header. |
 | Game profiles | `src/profile.rs`, `profiles/` | Per game: which memory values mean "the bedroom PC is on". Data only. |
+| Teaching | `src/teach.rs`, `src/picture.rs` | Learns a game's bedroom PC from six moments the player shows, by memory and by picture. |
 | Handoff | `src/handoff.rs` | Gives the screen to the real system and notices when the player is back. |
 | Typing | `src/typing.rs` | Enters names typed on the real keyboard into the game's naming screen. |
 | Program | `src/main.rs`, `src/ui.rs`, `src/audio.rs` | Window, timing, input, menu, sound. |

@@ -116,6 +116,24 @@ fn locked_3d(data: &[u8]) -> bool {
         .is_some_and(|flags| flags & 0x04 == 0)
 }
 
+/// True when the file at `path` is a game for the 3D handheld that is
+/// still encrypted. Only the start of the file is read, and a file that
+/// cannot be read counts as not locked: starting it will say what is wrong.
+pub fn is_locked(path: &Path) -> bool {
+    use std::io::Read;
+    if !has_3d_extension(path) {
+        return false;
+    }
+    let mut head = Vec::new();
+    match std::fs::File::open(path) {
+        Ok(file) => {
+            let _ = file.take(HEAD).read_to_end(&mut head);
+            locked_3d(&head)
+        }
+        Err(_) => false,
+    }
+}
+
 /// Works out what a game file is. `data` is the file as `read_game` gives
 /// it: for games of the 3D handheld only the first part, so their `sha1`
 /// covers that part and `size` is not the file's.
@@ -268,6 +286,23 @@ mod tests {
         let homebrew = identify(b"3DSX and so on", Some(Path::new("x.3dsx")));
         assert_eq!(homebrew.platform, Platform::DualScreen3D);
         assert!(!homebrew.locked);
+    }
+
+    #[test]
+    fn an_encrypted_copy_is_spotted_from_its_file() {
+        let dir = std::env::temp_dir().join(format!("omniboy-locked-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |name: &str, data: &[u8]| {
+            let file = dir.join(name);
+            std::fs::write(&file, data).unwrap();
+            file
+        };
+        assert!(is_locked(&write("locked.cci", &fake_3d(false))));
+        assert!(!is_locked(&write("open.cci", &fake_3d(true))));
+        // Only games of the 3D handheld are looked at.
+        assert!(!is_locked(&write("locked.gba", &fake_3d(false))));
+        assert!(!is_locked(&dir.join("missing.cci")));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

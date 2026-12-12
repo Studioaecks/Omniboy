@@ -2,6 +2,7 @@
 
 pub mod handoff;
 pub mod library;
+pub mod picture;
 pub mod profile;
 pub mod retro;
 pub mod teach;

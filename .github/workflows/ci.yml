@@ -122,8 +122,7 @@ jobs:
             Licence:     https://www.gnu.org/licenses/old-licenses/gpl-2.0.html
 
           azahar_libretro: the Azahar core, GNU General Public License,
-          version 2 or later. Present only where the libretro project
-          builds it.
+          version 2 or later.
             Source code: https://github.com/azahar-emu/azahar
             Licence:     https://www.gnu.org/licenses/old-licenses/gpl-2.0.html
           EOF
@@ -227,16 +226,19 @@ jobs:
           has omniboy-Windows-*.zip omniboy.exe
           has omniboy-Windows-*.zip cores/mgba_libretro.dll
           has omniboy-Windows-*.zip cores/desmume_libretro.dll
+          has omniboy-Windows-*.zip cores/azahar_libretro.dll
           has omniboy-Windows-*.zip windows/setup-account.cmd
           has omniboy-Windows-*.zip windows/remove-account.cmd
           has omniboy-Linux-*.zip omniboy
           has omniboy-Linux-*.zip cores/mgba_libretro.so
           has omniboy-Linux-*.zip cores/desmume_libretro.so
+          has omniboy-Linux-*.zip cores/azahar_libretro.so
           has omniboy-Linux-*.zip linux/install-session.sh
           has omniboy-macOS-*.zip omniboy
           has omniboy-macOS-*.zip cores/mgba_libretro.dylib
+          has omniboy-macOS-*.zip cores/azahar_libretro.dylib
           # Nothing that is not ours to give away.
-          if unzip -Z1 '*.zip' | grep -iE '\.(gb|gbc|gba|sav|bin)$'; then
+          if unzip -Z1 '*.zip' | grep -iE '\.(gb|gbc|sgb|gba|nds|3ds|cci|cxi|3dsx|sav|dsv|bin)$'; then
             echo "a zip holds a game, a save or a system file"; exit 1
           fi
       - uses: actions/upload-artifact@v4

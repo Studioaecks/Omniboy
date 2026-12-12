@@ -1,5 +1,6 @@
 //! Game profiles: how Omniboy recognises a game and spots the bedroom PC.
 
+use crate::picture::Picture;
 use crate::retro::pad;
 use serde::Deserialize;
 
@@ -51,6 +52,11 @@ pub struct Trigger {
     /// a game that shows a message before its PC menu.
     #[serde(default)]
     pub storage_tap: Option<String>,
+    /// What the screen looks like while the PC is on, for a taught game.
+    /// The PC then counts as on when either the memory conditions or the
+    /// picture say so.
+    #[serde(default)]
+    pub picture: Option<Picture>,
 }
 
 /// One check against a byte of the game's memory, addressed as the game
@@ -195,10 +201,13 @@ impl Profile {
     pub fn parse(text: &str) -> anyhow::Result<Profile> {
         let p: Profile = toml::from_str(text)?;
         anyhow::ensure!(
-            !p.pc_on.all.is_empty() || !p.pc_on.any_of.is_empty(),
+            p.pc_on.has_conditions() || p.pc_on.picture.is_some(),
             "profile {} has an empty trigger",
             p.id
         );
+        if let Some(picture) = &p.pc_on.picture {
+            picture.check(&p.id)?;
+        }
         check_conditions(&p.id, &p.pc_on.all)?;
         if let Some(b) = &p.pc_on.storage_tap {
             anyhow::ensure!(
@@ -244,9 +253,24 @@ impl Profile {
 }
 
 impl Trigger {
+    /// True when the trigger looks at the game's memory at all.
+    pub fn has_conditions(&self) -> bool {
+        !self.all.is_empty() || !self.any_of.is_empty()
+    }
+
+    /// True when the memory conditions say the PC is on. A trigger with no
+    /// memory conditions never holds here: see `picture`.
     pub fn holds(&self, read: &dyn Fn(u32) -> Option<u8>) -> bool {
-        all_hold(&self.all, read)
+        self.has_conditions()
+            && all_hold(&self.all, read)
             && (self.any_of.is_empty() || self.any_of.iter().any(|group| all_hold(group, read)))
+    }
+
+    /// True when the picture on screen says the PC is on.
+    pub fn seen(&self, frame: &[u32], width: usize, height: usize) -> bool {
+        self.picture
+            .as_ref()
+            .is_some_and(|p| p.holds(frame, width, height))
     }
 }
 
