@@ -63,47 +63,41 @@ jobs:
             cp packaging/linux/*.sh package/linux/
           fi
 
-      # Release packages carry the mGBA core (MPL-2.0) from the libretro
-      # project's build server. If the download fails the package is still
-      # produced, and the README explains where the core goes.
-      - name: Add the mGBA core
+      # Release packages carry the emulator cores from the libretro
+      # project's build server: mGBA (MPL-2.0) for Game Boy, Color and
+      # Advance games, DeSmuME (GPL-2.0-or-later) for dual-screen games and
+      # Azahar (GPL-2.0-or-later) for games of the 3D handheld. A core that
+      # cannot be fetched is left out and the build goes on, so the tests
+      # still say what they can. The check of the zips further down then
+      # fails, because a release needs all of them.
+      - name: Add the emulator cores
         shell: bash
         continue-on-error: true
         run: |
           case "${{ runner.os }}" in
-            Windows) url=windows/x86_64/latest/mgba_libretro.dll.zip ;;
-            Linux)   url=linux/x86_64/latest/mgba_libretro.so.zip ;;
-            macOS)   url=apple/osx/arm64/latest/mgba_libretro.dylib.zip ;;
+            Windows) where=windows/x86_64 ext=dll ;;
+            Linux)   where=linux/x86_64 ext=so ;;
+            macOS)   where=apple/osx/arm64 ext=dylib ;;
           esac
-          curl -fsSL "https://buildbot.libretro.com/nightly/$url" -o core.zip
-          unzip -o core.zip -d package/cores
-
-      # The DeSmuME core (GPL-2.0-or-later) runs the dual-screen games.
-      - name: Add the DeSmuME core
-        shell: bash
-        continue-on-error: true
-        run: |
-          case "${{ runner.os }}" in
-            Windows) url=windows/x86_64/latest/desmume_libretro.dll.zip ;;
-            Linux)   url=linux/x86_64/latest/desmume_libretro.so.zip ;;
-            macOS)   url=apple/osx/arm64/latest/desmume_libretro.dylib.zip ;;
-          esac
-          curl -fsSL "https://buildbot.libretro.com/nightly/$url" -o ds-core.zip
-          unzip -o ds-core.zip -d package/cores
-
-      # The Azahar core (GPL-2.0-or-later) runs the games of the 3D
-      # dual-screen handheld.
-      - name: Add the Azahar core
-        shell: bash
-        continue-on-error: true
-        run: |
-          case "${{ runner.os }}" in
-            Windows) url=windows/x86_64/latest/azahar_libretro.dll.zip ;;
-            Linux)   url=linux/x86_64/latest/azahar_libretro.so.zip ;;
-            macOS)   url=apple/osx/arm64/latest/azahar_libretro.dylib.zip ;;
-          esac
-          curl -fsSL "https://buildbot.libretro.com/nightly/$url" -o 3ds-core.zip
-          unzip -o 3ds-core.zip -d package/cores
+          # Not every build machine has the same tools for zip files.
+          unpack() {
+            if command -v unzip >/dev/null; then unzip -o -q "$1" -d "$2"
+            elif command -v 7z >/dev/null; then 7z x -y "-o$2" "$1" >/dev/null
+            else python -m zipfile -e "$1" "$2"
+            fi
+          }
+          missing=0
+          for core in mgba desmume azahar; do
+            file="${core}_libretro.$ext"
+            if curl -fsSL --retry 3 "https://buildbot.libretro.com/nightly/$where/latest/$file.zip" -o "$core.zip" \
+              && unpack "$core.zip" package/cores && test -f "package/cores/$file"; then
+              echo "added $file"
+            else
+              echo "::warning::could not add $file to the package"
+              missing=1
+            fi
+          done
+          exit $missing
 
       # What is in the cores folder, under which licences, and exactly which
       # versions: the cores say that themselves when Omniboy asks them.
@@ -124,7 +118,7 @@ jobs:
       - name: List the licences of what Omniboy is built from
         shell: bash
         run: |
-          python="$(command -v python3 || command -v python)"
+          if [ "$RUNNER_OS" = Windows ]; then python=python; else python=python3; fi
           "$python" packaging/third-party-licences.py package/THIRD-PARTY-LICENCES.txt
 
       - name: Add a games folder that says what it is for
@@ -251,6 +245,7 @@ jobs:
           has omniboy-Linux-*.zip linux/install-session.sh
           has omniboy-macOS-*.zip omniboy
           has omniboy-macOS-*.zip cores/mgba_libretro.dylib
+          has omniboy-macOS-*.zip cores/desmume_libretro.dylib
           has omniboy-macOS-*.zip cores/azahar_libretro.dylib
           # Nothing that is not ours to give away.
           if unzip -Z1 '*.zip' | grep -q 'omniboy-data/'; then
