@@ -378,7 +378,9 @@ adds the publishing. Each zip holds:
 - an empty `games` folder with a note on what goes in it,
 - the account setup for Windows, or the session installer for Linux.
 
-The version number comes from `Cargo.toml`. Set it there before tagging.
+The version number comes from `Cargo.toml`. Set it there before tagging:
+the build stops if the tag does not name that version (`v1.0.0`, or `v1.0`
+for short, for version 1.0.0).
 
 ## Licence
 

@@ -22,6 +22,15 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
+
+      # A release says its version in two places: the tag, and the program
+      # itself, which takes it from Cargo.toml. They must agree, or the
+      # release would hold a program that gives another version.
+      - name: A release tag must name the version in Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: packaging/check-tag.sh "$GITHUB_REF_NAME"
+
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
