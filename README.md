@@ -149,6 +149,8 @@ compatible with.
    the game you played last, and **Change game** in its menu brings the
    list back.
 
+   Games and folders may be named in any language and alphabet.
+
    If your games already live somewhere else, drop that folder onto the
    window: its games, and those in the folders right inside it, are in the
    list from then on, and stay where they are. `--games FOLDER` lists a

@@ -295,12 +295,11 @@ impl Trial {
     }
 }
 
-/// On Windows: how the system reads the file names that cores hand it.
-/// Omniboy gives cores names in UTF-8. A core that opens its own files
-/// the old way has them read in the system's "code page", which Omniboy
-/// asks to be UTF-8; an older Windows does not listen, and then a game or
-/// folder with letters outside the system's own alphabet may not be
-/// found.
+/// On Windows: how the system reads a file name that a core hands it the
+/// old way. Omniboy gives cores names in UTF-8 and asks Windows to read
+/// them so. The packaged cores do not depend on it, but another core
+/// may, and an older Windows does not listen: then a game or folder with
+/// letters outside the system's own alphabet may not be found.
 #[cfg(windows)]
 fn names_note() -> Option<String> {
     const UTF_8: u32 = 65001;
@@ -309,8 +308,8 @@ fn names_note() -> Option<String> {
         "File names reach the cores as Unicode (UTF-8).".into()
     } else {
         format!(
-            "This Windows reads the file names cores hand it in code page {page}, not as \
-             Unicode: a game or folder named with letters outside it may not be found."
+            "This Windows reads file names from cores in code page {page}, not as Unicode: \
+             if a game is not found, try it from a folder named in plain letters."
         )
     })
 }

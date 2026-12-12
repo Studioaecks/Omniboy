@@ -178,12 +178,15 @@ pub fn ico() -> Vec<u8> {
 /// Windows asks for (a "manifest"). It says one thing: file names handed
 /// to the old kind of system call are in UTF-8.
 ///
-/// Omniboy itself speaks to Windows in Unicode. Some emulator cores do
-/// not: they open a game, or their save, with the C library's `fopen`,
-/// which on Windows reads the name letter by letter in the system's own
-/// alphabet. A game called "Pokémon" or a player called José was then
-/// not found. Cores are handed names in UTF-8, as on every other system,
-/// and with this said Windows (10 from 2019 on, and 11) reads them so.
+/// Omniboy itself speaks to Windows in Unicode, and hands cores the names
+/// of the game and of the saves folder in UTF-8, as on every other
+/// system. The three cores Omniboy is packaged with turn those into
+/// Unicode themselves: a game in a folder named with accents and
+/// Japanese letters started on Windows before this was added. Any part
+/// of a core that does not, and opens a file with the C library's
+/// `fopen`, would have Windows read the name letter by letter in the
+/// system's own alphabet and not find "Pokémon". With this said, Windows
+/// (10 from 2019 on, and 11) reads such a name as UTF-8 too.
 pub const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
   <assemblyIdentity type="win32" name="Omniboy" version="1.0.0.0"/>

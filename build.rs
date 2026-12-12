@@ -14,8 +14,8 @@ fn main() {
     // Microsoft's linker takes a compiled resource file as it is. Other
     // linkers want it converted by a tool that may not be installed, and
     // the Windows packages are built with Microsoft's, so those builds go
-    // without: their window still shows the icon, but a core that opens
-    // files the old way finds only names in the system's own alphabet.
+    // without: their window still shows the icon, and the packaged cores
+    // find games under names in any language by themselves.
     if target("OS") != "windows" || target("ENV") != "msvc" {
         return;
     }

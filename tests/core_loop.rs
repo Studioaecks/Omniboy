@@ -1110,10 +1110,10 @@ fn a_save_beside_a_dual_screen_game_reaches_its_core() {
 
 /// Games, and Omniboy itself, may sit in folders named in any language:
 /// a player called José, a folder of games named in Japanese. The cores
-/// are handed such names too, for the game and for where saves go, and a
-/// core that opens files the old way on Windows reads those names letter
-/// by letter in the system's own alphabet unless the program says it
-/// speaks Unicode throughout.
+/// are handed such names too, in UTF-8, for the game and for where saves
+/// go. On Windows a core has to turn them into the system's Unicode
+/// itself, or have the system read them as UTF-8; this shows that each
+/// packaged core finds its game and keeps its save under such a name.
 #[test]
 fn games_in_folders_named_in_any_language_start() {
     use std::process::Command;
@@ -1125,6 +1125,11 @@ fn games_in_folders_named_in_any_language_start() {
             "OMNIBOY_TEST_DS_CORE",
             "Pokémon Größe.nds",
             tiny_dual_screen_game(),
+        ),
+        (
+            "OMNIBOY_TEST_3DS_CORE",
+            "Pokémon Größe.3dsx",
+            tiny_3d_program(),
         ),
     ];
     let built = PathBuf::from(env!("CARGO_BIN_EXE_omniboy"));
@@ -1156,6 +1161,8 @@ fn games_in_folders_named_in_any_language_start() {
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
         let said = String::from_utf8_lossy(&out.stderr).into_owned();
         assert!(out.status.success(), "{name}\n{text}\n{said}");
+        // On a slow machine "but too slowly" follows, which is no matter
+        // here.
         assert!(text.contains("result:   starts and runs"), "{name}\n{text}");
         if name.ends_with(".nds") {
             // The core for these games keeps the save itself, under the
