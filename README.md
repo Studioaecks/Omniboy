@@ -165,6 +165,11 @@ copies it in on first start and never changes your original. That is a
 `.sav` file of the game's name; for a dual-screen game a `.dsv` file, the
 kind the DeSmuME emulator writes, is taken as well.
 
+One Omniboy at a time plays from a folder. Two would write over each
+other's saves: the one waiting behind your desktop, say, and a second one
+started because the first seemed gone. A second one says so and starts no
+game.
+
 | Input | Does |
 | --- | --- |
 | Arrow keys or W A S D | Move (the Circle Pad, in games for the 3D handheld) |

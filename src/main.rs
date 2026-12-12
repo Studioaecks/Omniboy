@@ -456,6 +456,39 @@ fn take_keyboard(window: &Window) {
     window.focus_window();
 }
 
+/// Whether this Omniboy has its data folder to itself.
+///
+/// One Omniboy at a time plays from a data folder. Two would each hold a
+/// save in memory and write over the other's: the one left minimised
+/// behind the desktop, say, and a second one started because the first
+/// seemed gone.
+enum Claim {
+    /// It has, for as long as this file is kept open. The system lets go
+    /// of the claim when Omniboy ends, however it ends. The file is only
+    /// held, never read.
+    Ours(#[allow(dead_code)] std::fs::File),
+    /// Another Omniboy is playing from the folder.
+    Taken,
+    /// The folder cannot be claimed: a drive that cannot be written to,
+    /// or one that knows no claims. Omniboy runs unguarded rather than
+    /// not at all.
+    Unknown,
+}
+
+/// Claims the data folder for this Omniboy, if no other has it.
+fn claim(data: &Path) -> Claim {
+    let file = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(data.join("in-use"));
+    match file.as_ref().map(|file| file.try_lock()) {
+        Ok(Ok(())) => file.map_or(Claim::Unknown, Claim::Ours),
+        Ok(Err(std::fs::TryLockError::WouldBlock)) => Claim::Taken,
+        _ => Claim::Unknown,
+    }
+}
+
 /// Brings in the save that sits beside the game, the first time the game
 /// is played, and returns where Omniboy keeps the game's save. Omniboy
 /// works on its copy: the player's own save file is never changed.
@@ -918,6 +951,10 @@ enum Screen {
     Returning {
         frame: u32,
     },
+    /// Another Omniboy is already playing from this folder. This one only
+    /// says so and waits to be closed: it starts no game and writes
+    /// nothing.
+    Twice,
 }
 
 struct Gfx {
@@ -946,6 +983,8 @@ struct App {
     /// What was known about this game's PC before the lesson, put back if
     /// the lesson is stopped.
     set_aside: Option<Profile>,
+    /// The claim on the data folder, kept for as long as Omniboy runs.
+    claim: Claim,
     keys: u16,
     /// The direction buttons of the 3D handheld held on the keyboard, as
     /// `pad` bits. The arrows are that handheld's stick.
@@ -1037,6 +1076,9 @@ impl App {
     /// A game file dropped on the window is played. A folder is added to
     /// the folders whose games are listed, from now on.
     fn dropped(&mut self, path: &Path, el: &ActiveEventLoop) {
+        if matches!(self.screen, Screen::Twice) {
+            return;
+        }
         if !path.is_dir() {
             return self.load_game(path, el);
         }
@@ -1198,7 +1240,7 @@ impl App {
         #[cfg(feature = "reader")]
         self.hear_the_reader();
         match self.screen {
-            Screen::NeedGame | Screen::Menu { .. } | Screen::Choosing { .. } => {}
+            Screen::NeedGame | Screen::Menu { .. } | Screen::Choosing { .. } | Screen::Twice => {}
             Screen::Playing => {
                 let injected = self.session.as_mut().and_then(|s| s.typist_step());
                 let dual = self.session.as_ref().is_some_and(|s| {
@@ -1334,6 +1376,9 @@ impl App {
         let both = (1 << pad::START) | (1 << pad::SELECT);
         match self.screen {
             Screen::Playing if self.pad_keys & both == both => {
+                self.key(KeyCode::Escape, true, None, el)
+            }
+            Screen::Twice if fresh & (1 << pad::A | 1 << pad::B | 1 << pad::START) != 0 => {
                 self.key(KeyCode::Escape, true, None, el)
             }
             Screen::NeedGame | Screen::Menu { .. } | Screen::Choosing { .. } => {
@@ -1586,6 +1631,22 @@ impl App {
                     self.choose(Item::SignOut, el);
                 }
                 Err(e) => self.note = Some(format!("Could not change the setting: {e}")),
+            }
+            return;
+        }
+        if matches!(self.screen, Screen::Twice) {
+            // Nothing is played here. The keys that mean "go on" or
+            // "leave" everywhere else close it.
+            let leave = matches!(
+                code,
+                KeyCode::Escape | KeyCode::Enter | KeyCode::NumpadEnter | KeyCode::Backspace
+            );
+            if pressed && leave {
+                if self.as_desktop {
+                    self.choose(Item::SignOut, el);
+                } else {
+                    self.quit(el);
+                }
             }
             return;
         }
@@ -1866,6 +1927,21 @@ impl App {
 
         let mid = c.height as i32 / 2;
         match self.screen {
+            Screen::Twice => {
+                c.text_centred(mid - 5 * line, scale * 3, ui::YELLOW, "OMNIBOY");
+                let lines = [
+                    (ui::CREAM, "Omniboy is already running"),
+                    (ui::CREAM, "from this folder"),
+                    (ui::SHADE, ""),
+                    (ui::SHADE, "Look among your open windows,"),
+                    (ui::SHADE, "or in another account"),
+                    (ui::SHADE, ""),
+                    (ui::SHADE, "Esc closes this one"),
+                ];
+                for (row, (colour, words)) in lines.into_iter().enumerate() {
+                    c.text_centred(mid + (row as i32 - 1) * line, scale, colour, words);
+                }
+            }
             Screen::NeedGame => {
                 let leave = if self.as_desktop && account::SUPPORTED {
                     "Esc to sign out   Delete for the normal desktop"
@@ -2128,9 +2204,13 @@ impl ApplicationHandler for App {
             .game
             .clone()
             .or_else(|| self.config.game.clone());
-        match game {
-            Some(game) => self.load_game(&game, el),
-            None => self.show_games(),
+        match (&self.claim, game) {
+            (Claim::Taken, _) => {
+                report!("another Omniboy is already running from this folder");
+                self.screen = Screen::Twice;
+            }
+            (_, Some(game)) => self.load_game(&game, el),
+            (_, None) => self.show_games(),
         }
         self.next_tick = Instant::now();
     }
@@ -2311,7 +2391,9 @@ fn main() -> Result<()> {
             .or_else(|| config.handoff.as_deref().and_then(Mode::parse))
             .unwrap_or(Mode::Desktop)
     };
+    let claim = claim(&places.data);
     let mut app = App {
+        claim,
         places,
         options,
         config,
@@ -2356,6 +2438,26 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_one_omniboy_claims_a_data_folder() {
+        let dir = std::env::temp_dir().join(format!("omniboy-claim-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = claim(&dir);
+        assert!(matches!(first, Claim::Ours(_)));
+        assert!(matches!(claim(&dir), Claim::Taken));
+        assert!(
+            matches!(claim(&dir), Claim::Taken),
+            "asking changes nothing"
+        );
+        // The first one ends: the folder is free again.
+        drop(first);
+        assert!(matches!(claim(&dir), Claim::Ours(_)));
+        // A folder that cannot be claimed does not stop Omniboy.
+        assert!(matches!(claim(&dir.join("missing")), Claim::Unknown));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn the_3d_handhelds_stick_and_direction_buttons_each_get_their_own() {

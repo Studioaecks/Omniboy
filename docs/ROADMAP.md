@@ -68,6 +68,8 @@ Two rules hold for every version:
 - [x] A game kept in a zip plays straight out of it: Game Boy, Color,
       Advance and dual-screen games, one game to a zip. The zip is only
       read.
+- [x] One Omniboy at a time plays from a folder, so that a second one
+      started by mistake cannot write over the first one's save.
 - [x] Release packages that carry what a public release must: the licence
       texts of the emulator cores and where their source code is, the exact
       version of each core, and the licences of the Rust packages Omniboy
