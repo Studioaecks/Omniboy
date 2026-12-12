@@ -161,7 +161,9 @@ compatible with.
 
 Everything Omniboy writes (settings, saves) goes in an `omniboy-data` folder
 beside the program. The clock of games that have one is kept with the save. If a save file sits next to your game file, Omniboy
-copies it in on first start and never changes your original.
+copies it in on first start and never changes your original. That is a
+`.sav` file of the game's name; for a dual-screen game a `.dsv` file, the
+kind the DeSmuME emulator writes, is taken as well.
 
 | Input | Does |
 | --- | --- |

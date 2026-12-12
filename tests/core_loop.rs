@@ -1045,3 +1045,65 @@ fn a_game_is_played_out_of_a_zip() {
     assert_eq!(std::fs::read(&packed).unwrap(), before);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A save that sits beside a dual-screen game reaches the core. That core
+/// keeps its saves by itself and looks for one while it loads the game, so
+/// Omniboy has to bring the player's save in before that, and as a copy.
+/// Needs OMNIBOY_TEST_DS_CORE.
+#[test]
+fn a_save_beside_a_dual_screen_game_reaches_its_core() {
+    use std::process::Command;
+
+    let _turn = ONE_CORE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(core_path) = std::env::var_os("OMNIBOY_TEST_DS_CORE").map(PathBuf::from) else {
+        eprintln!("OMNIBOY_TEST_DS_CORE is not set, skipping");
+        return;
+    };
+    let built = PathBuf::from(env!("CARGO_BIN_EXE_omniboy"));
+    let dir = std::env::temp_dir().join(format!("omniboy-ds-save-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("games")).unwrap();
+    let program = dir.join(built.file_name().unwrap());
+    std::fs::copy(&built, &program).unwrap();
+    let try_it = |game: &Path| {
+        let out = Command::new(&program)
+            .arg("--try")
+            .arg(game)
+            .arg("--core")
+            .arg(&core_path)
+            .args(["--frames", "30"])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{text}\n{said}");
+    };
+    // A save as a cartridge reader or another emulator leaves it: the
+    // plain contents of a 512 KB save chip.
+    let plain: Vec<u8> = (0..512 * 1024u32).map(|n| (n % 251) as u8).collect();
+    let saves = dir.join("omniboy-data/try/saves");
+
+    // Beside a plain game file.
+    std::fs::write(dir.join("games/Plain.nds"), tiny_dual_screen_game()).unwrap();
+    std::fs::write(dir.join("games/Plain.sav"), &plain).unwrap();
+    try_it(&dir.join("games/Plain.nds"));
+    let kept = std::fs::read(saves.join("Plain.dsv")).expect("the core's own save file");
+    assert!(kept.len() >= plain.len(), "{} bytes", kept.len());
+    assert!(kept[..plain.len()] == plain[..], "the save's contents");
+
+    // Beside a zip, and in the core's own kind of file.
+    zip_of(
+        &dir.join("games/Packed.zip"),
+        "another name.nds",
+        &tiny_dual_screen_game(),
+    );
+    std::fs::write(dir.join("games/Packed.dsv"), &kept).unwrap();
+    try_it(&dir.join("games/Packed.zip"));
+    let again = std::fs::read(saves.join("Packed.dsv")).expect("the save beside the zip");
+    assert!(again[..plain.len()] == plain[..]);
+
+    // The player's own files are as they were.
+    assert!(std::fs::read(dir.join("games/Plain.sav")).unwrap() == plain);
+    assert!(std::fs::read(dir.join("games/Packed.dsv")).unwrap() == kept);
+    let _ = std::fs::remove_dir_all(&dir);
+}

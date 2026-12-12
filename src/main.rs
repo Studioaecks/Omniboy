@@ -456,6 +456,31 @@ fn take_keyboard(window: &Window) {
     window.focus_window();
 }
 
+/// Brings in the save that sits beside the game, the first time the game
+/// is played, and returns where Omniboy keeps the game's save. Omniboy
+/// works on its copy: the player's own save file is never changed.
+///
+/// The dual-screen core keeps its saves by itself, in a file ending in
+/// `.dsv` that is named after the game. When it has none it takes in a
+/// `.sav` of that name from the saves folder, so either kind beside the
+/// game is copied there for it, and nothing is once it has a save.
+fn bring_save(game: &Path, saves: &Path, dual: bool) -> std::io::Result<PathBuf> {
+    let stem = game.file_stem().unwrap_or_default().to_string_lossy();
+    let ours = |ending: &str| saves.join(format!("{stem}.{ending}"));
+    let endings: &[&str] = if dual { &["dsv", "sav"] } else { &["sav"] };
+    if !ours(endings[0]).exists() {
+        for ending in endings {
+            let beside = game.with_extension(ending);
+            if beside.is_file() && !ours(ending).exists() {
+                std::fs::create_dir_all(saves)?;
+                std::fs::copy(&beside, ours(ending))?;
+                break;
+            }
+        }
+    }
+    Ok(ours("sav"))
+}
+
 /// A game that is loaded and running.
 struct Session {
     core: Core,
@@ -540,6 +565,10 @@ impl Session {
             None
         };
         let lent = gl.is_some();
+        // Before the core starts: the dual-screen core looks for its save
+        // while it loads the game.
+        let save_path = bring_save(game, &places.data.join("saves"), dual)
+            .context("could not copy the save that is beside the game")?;
         // The dual-screen core reads the game file by itself, so a zipped
         // game is unpacked for it into Omniboy's own folder, once.
         let unpacked = match &inside {
@@ -571,17 +600,6 @@ impl Session {
             core.set_ram_address(0x0200_0000);
         }
 
-        let stem = game
-            .file_stem()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
-        let save_path = places.data.join("saves").join(format!("{stem}.sav"));
-        let beside_game = game.with_extension("sav");
-        if !save_path.exists() && beside_game.exists() {
-            // Work on a copy. The player's own save file is never changed.
-            std::fs::copy(&beside_game, &save_path)?;
-        }
         let saved = std::fs::read(&save_path).unwrap_or_default();
         if !saved.is_empty() {
             core.load_save_ram(&saved);
