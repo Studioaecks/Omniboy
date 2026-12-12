@@ -114,7 +114,9 @@ compatible with.
 
 ## Running it
 
-1. Get Omniboy and unpack it anywhere, including a USB drive. The first
+1. Get Omniboy and unpack the whole zip somewhere you may write to,
+   which can be a USB drive: Omniboy keeps your saves and settings in a
+   folder called `omniboy-data` beside the program. The first
    public release will be v1.0 on the [releases page](../../releases).
    Until then, packages come from the `omniboy-<system>` files attached to
    the latest run of the build workflow under the Actions tab. The
@@ -201,6 +203,19 @@ buttons.
 press Enter. Backspace deletes. The game's own letter grid still works with
 the arrow keys and Enter. Letter keys and Shift go back to being game
 buttons when the naming screen closes.
+
+### If Omniboy does not start
+
+Omniboy says what stopped it. On Windows that is a box with the reason:
+that it was started from inside its zip (unpack the whole zip first),
+that it may not write in the folder it is in (move the folder), or that a
+fault in the program itself stopped it. Started from a terminal, it
+prints the reason there. Once it has its data folder the reason is also
+written to `omniboy-data/omniboy.log`, which is the file to send us.
+
+A settings file (`omniboy-data/config.toml`) with a slip in it is not
+thrown away: Omniboy sets it aside as `config-unreadable.toml`, says so
+on the start screen and carries on with the usual settings.
 
 ### Checking that a game works
 
@@ -397,6 +412,7 @@ the other with `--reader /dev/pts/4`.
 | Handoff | `src/handoff.rs` | Gives the screen to the real system and notices when the player is back. |
 | Typing | `src/typing.rs` | Enters names typed on the real keyboard into the game's naming screen. |
 | Program | `src/main.rs`, `src/ui.rs`, `src/audio.rs` | Window, timing, input, menu, sound. |
+| Trouble | `src/trouble.rs` | Says what stopped Omniboy: in the log, on the terminal, and on Windows in a box when there is no terminal. |
 | Icon | `src/icon.rs`, `build.rs` | Omniboy's icon, drawn in code. The window shows it, and on Windows the build puts it into the program file. |
 
 Where this is going: [docs/ROADMAP.md](docs/ROADMAP.md).

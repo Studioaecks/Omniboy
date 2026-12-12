@@ -11,6 +11,7 @@ mod cartridge;
 mod gamepad;
 mod gl;
 mod trial;
+mod trouble;
 
 use anyhow::{Context as _, Result, bail};
 use omniboy::handoff::{self, Mode, account};
@@ -42,6 +43,11 @@ static LOG: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 fn report_line(line: String) {
     eprintln!("{line}");
+    log_line(&line);
+}
+
+/// Writes a message to the log only.
+fn log_line(line: &str) {
     if let Some(path) = LOG.get()
         && let Ok(mut file) = std::fs::OpenOptions::new()
             .create(true)
@@ -381,9 +387,24 @@ struct Places {
 impl Places {
     fn find() -> Result<Places> {
         let program_dir = program_dir()?;
+        if trouble::inside_its_archive(&program_dir) {
+            bail!(
+                "Omniboy was started from inside the zip file it came in. There it has no \
+                 cores to play games with and nowhere to keep your saves.\n\nUnpack the whole \
+                 zip first (on Windows: right-click it and choose Extract All), then start \
+                 Omniboy from the unpacked folder."
+            );
+        }
         let data = program_dir.join("omniboy-data");
-        std::fs::create_dir_all(data.join("saves"))
-            .with_context(|| format!("could not create {}", data.display()))?;
+        std::fs::create_dir_all(data.join("saves")).with_context(|| {
+            format!(
+                "Omniboy keeps saves and settings in a folder called omniboy-data beside the \
+                 program, and could not make it in {}.\n\nMove the whole Omniboy folder to a \
+                 place you may write to, such as your Documents folder, and start it there.\n\n\
+                 What the system said",
+                program_dir.display()
+            )
+        })?;
         let games = program_dir.join("games");
         // Best effort: the list also works from games played before.
         let _ = std::fs::create_dir_all(&games);
@@ -398,11 +419,38 @@ impl Places {
         self.data.join("config.toml")
     }
 
-    fn load_config(&self) -> Config {
-        std::fs::read_to_string(self.config_file())
-            .ok()
-            .and_then(|t| toml::from_str(&t).ok())
-            .unwrap_or_default()
+    /// The settings, and what to tell the player when the settings file
+    /// was there but could not be used. Such a file is set aside under
+    /// another name: the next change of a setting writes a fresh file, and
+    /// would otherwise write over whatever the player had put in this one.
+    fn load_config(&self) -> (Config, Option<String>) {
+        let file = self.config_file();
+        let problem = match std::fs::read_to_string(&file) {
+            Ok(text) => match toml::from_str(&text) {
+                Ok(config) => return (config, None),
+                Err(e) => match e.span() {
+                    Some(at) => format!(
+                        "line {}",
+                        text[..at.start.min(text.len())].matches('\n').count() + 1
+                    ),
+                    None => "it is not a settings file".into(),
+                },
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return (Config::default(), None);
+            }
+            Err(e) => e.to_string(),
+        };
+        const ASIDE: &str = "config-unreadable.toml";
+        let note = match std::fs::rename(&file, file.with_file_name(ASIDE)) {
+            Ok(()) => format!(
+                "Settings file not understood ({problem}): kept as {ASIDE}, usual settings used."
+            ),
+            Err(_) => {
+                format!("Settings file not understood ({problem}): the usual settings are used.")
+            }
+        };
+        (Config::default(), Some(note))
     }
 
     fn save_config(&self, config: &Config) {
@@ -980,6 +1028,9 @@ struct App {
     pick: usize,
     /// A line for the player: an error, or a hint.
     note: Option<String>,
+    /// What to say on the start screen about a settings file that could
+    /// not be used, until it has been shown.
+    config_note: Option<String>,
     /// The player is showing Omniboy where the PC is.
     lesson: Option<Lesson>,
     /// What was known about this game's PC before the lesson, put back if
@@ -2208,7 +2259,7 @@ impl ApplicationHandler for App {
                 self.gfx = Some(g);
             }
             Err(e) => {
-                report!("could not open a window: {e:#}");
+                trouble::tell(&format!("Omniboy could not open its window: {e:#}"));
                 el.exit();
                 return;
             }
@@ -2225,6 +2276,9 @@ impl ApplicationHandler for App {
             }
             (_, Some(game)) => self.load_game(&game, el),
             (_, None) => self.show_games(),
+        }
+        if matches!(self.screen, Screen::NeedGame) && self.note.is_none() {
+            self.note = self.config_note.take();
         }
         self.next_tick = Instant::now();
     }
@@ -2352,12 +2406,30 @@ fn borrow_console() {
     let _ = PRINTING;
 }
 
-fn main() -> Result<()> {
+fn main() {
     borrow_console();
+    trouble::watch_for_faults();
+    if let Err(e) = run() {
+        trouble::tell(&format!("{e:#}"));
+        std::process::exit(1);
+    }
+}
+
+fn run() -> Result<()> {
     let Some(options) = parse_args()? else {
         print!("{HELP}");
         return Ok(());
     };
+    // Known before anything can go wrong: an account that starts in the
+    // game has no desktop to fall back to, which changes what is offered
+    // when Omniboy cannot go on.
+    let as_desktop = options.try_games.is_empty()
+        && !options.read_cartridge
+        && (account::is_desktop() || options.session);
+    trouble::IN_PLACE_OF_A_DESKTOP.store(
+        as_desktop && account::SUPPORTED,
+        std::sync::atomic::Ordering::Relaxed,
+    );
     let mut places = Places::find()?;
     if !options.try_games.is_empty() {
         // A trial keeps to a data folder of its own, away from the saves.
@@ -2382,7 +2454,7 @@ fn main() -> Result<()> {
             1
         });
     }
-    let config = places.load_config();
+    let (config, config_note) = places.load_config();
     if options.read_cartridge {
         #[cfg(feature = "reader")]
         {
@@ -2393,8 +2465,12 @@ fn main() -> Result<()> {
         #[cfg(not(feature = "reader"))]
         bail!("this build of Omniboy cannot read cartridges");
     }
-    let _ = LOG.set(places.data.join("omniboy.log"));
-    let as_desktop = account::is_desktop() || options.session;
+    let log = places.data.join("omniboy.log");
+    trouble::keep_short(&log);
+    let _ = LOG.set(log);
+    if let Some(note) = &config_note {
+        report!("{note}");
+    }
     // With no desktop behind it, the only place to hand the screen to is
     // the login screen.
     let mode = if as_desktop {
@@ -2419,6 +2495,7 @@ fn main() -> Result<()> {
         locked: Vec::new(),
         pick: 0,
         note: None,
+        config_note,
         keys: 0,
         key_cross: 0,
         pad_keys: 0,
@@ -2568,6 +2645,55 @@ mod tests {
         assert_eq!(lines.len(), 2, "{list}");
         assert!(lines[0].starts_with("a_libretro.dll: could not be loaded ("));
         assert!(lines[1].starts_with("b_libretro.so: could not be loaded ("));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_settings_file_that_cannot_be_used_is_set_aside_and_said() {
+        let dir = std::env::temp_dir().join(format!("omniboy-settings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let places = Places {
+            program_dir: dir.clone(),
+            data: dir.clone(),
+            games: dir.join("games"),
+        };
+        // None yet: the usual settings, and nothing to say.
+        let (config, note) = places.load_config();
+        assert!(config.recent.is_empty() && note.is_none());
+
+        // A good one is used.
+        let good = "handoff = \"login\"\nfolders = [\"D:/Games\"]\n";
+        std::fs::write(places.config_file(), good).unwrap();
+        let (config, note) = places.load_config();
+        assert_eq!(config.handoff.as_deref(), Some("login"));
+        assert_eq!(config.folders, [PathBuf::from("D:/Games")]);
+        assert!(note.is_none());
+
+        // One with a slip in it is kept under another name, so that the
+        // next change of a setting does not write over it.
+        let slip = "handoff = \"login\"\nfolders = [\"D:/Games\"\nreader = \"COM5\"\n";
+        std::fs::write(places.config_file(), slip).unwrap();
+        let (config, note) = places.load_config();
+        assert!(config.handoff.is_none() && config.folders.is_empty());
+        let note = note.unwrap();
+        assert!(note.contains("line 3"), "{note}");
+        assert!(note.contains("config-unreadable.toml"), "{note}");
+        assert!(!places.config_file().exists());
+        assert_eq!(
+            std::fs::read_to_string(dir.join("config-unreadable.toml")).unwrap(),
+            slip
+        );
+        // On the start screen it fits the three lines a note may take, in
+        // the smallest window.
+        assert!(
+            wrap(&note, 38, 3).iter().all(|line| !line.ends_with("...")),
+            "{note}"
+        );
+
+        // The settings written next are a fresh file.
+        places.save_config(&config);
+        assert!(places.load_config().1.is_none());
         std::fs::remove_dir_all(&dir).ok();
     }
 
