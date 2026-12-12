@@ -2583,13 +2583,10 @@ fn run() -> Result<()> {
     // Known before anything can go wrong: an account that starts in the
     // game has no desktop to fall back to, which changes what is offered
     // when Omniboy cannot go on.
-    let as_desktop = options.try_games.is_empty()
-        && !options.read_cartridge
-        && (account::is_desktop() || options.session);
-    trouble::IN_PLACE_OF_A_DESKTOP.store(
-        as_desktop && account::SUPPORTED,
-        std::sync::atomic::Ordering::Relaxed,
-    );
+    let playing = options.try_games.is_empty() && !options.read_cartridge;
+    let in_game_account = playing && account::is_desktop();
+    trouble::IN_PLACE_OF_A_DESKTOP.store(in_game_account, std::sync::atomic::Ordering::Relaxed);
+    let as_desktop = in_game_account || (playing && options.session);
     let mut places = Places::find()?;
     if !options.try_games.is_empty() {
         // A trial keeps to a data folder of its own, away from the saves.

@@ -1108,6 +1108,66 @@ fn a_save_beside_a_dual_screen_game_reaches_its_core() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Games, and Omniboy itself, may sit in folders named in any language:
+/// a player called José, a folder of games named in Japanese. The cores
+/// are handed such names too, for the game and for where saves go, and a
+/// core that opens files the old way on Windows reads those names letter
+/// by letter in the system's own alphabet unless the program says it
+/// speaks Unicode throughout.
+#[test]
+fn games_in_folders_named_in_any_language_start() {
+    use std::process::Command;
+
+    let _turn = ONE_CORE.lock().unwrap_or_else(|e| e.into_inner());
+    let cores = [
+        ("OMNIBOY_TEST_CORE", "Pokémon Größe.gb", tiny_game()),
+        (
+            "OMNIBOY_TEST_DS_CORE",
+            "Pokémon Größe.nds",
+            tiny_dual_screen_game(),
+        ),
+    ];
+    let built = PathBuf::from(env!("CARGO_BIN_EXE_omniboy"));
+    let dir = std::env::temp_dir()
+        .join(format!("omniboy-letters-test-{}", std::process::id()))
+        .join("Jeux de José 日本");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("games")).unwrap();
+    let program = dir.join(built.file_name().unwrap());
+    std::fs::copy(&built, &program).unwrap();
+    // A save as a cartridge reader leaves it, beside each game.
+    let plain: Vec<u8> = (0..512 * 1024u32).map(|n| (n % 251) as u8).collect();
+    for (env, name, game) in cores {
+        let Some(core_path) = std::env::var_os(env).map(PathBuf::from) else {
+            eprintln!("{env} is not set, skipping {name}");
+            continue;
+        };
+        let file = dir.join("games").join(name);
+        std::fs::write(&file, game).unwrap();
+        std::fs::write(file.with_extension("sav"), &plain).unwrap();
+        let out = Command::new(&program)
+            .arg("--try")
+            .arg(&file)
+            .arg("--core")
+            .arg(&core_path)
+            .args(["--frames", "30"])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(out.status.success(), "{name}\n{text}\n{said}");
+        assert!(text.contains("result:   starts and runs"), "{name}\n{text}");
+        if name.ends_with(".nds") {
+            // The core for these games keeps the save itself, under the
+            // game's name, in a folder whose name it was handed.
+            let kept = std::fs::read(dir.join("omniboy-data/try/saves/Pokémon Größe.dsv"))
+                .expect("the core's own save file");
+            assert!(kept[..plain.len()] == plain[..], "the save's contents");
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+}
+
 /// The core for the 3D handheld draws with a graphics card that Omniboy
 /// lends it: a hidden window, a picture to draw into, and reading that
 /// picture back. This runs the whole of it through the program itself.
