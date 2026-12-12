@@ -1509,11 +1509,19 @@ mod tests {
         // Omniboy does not know can be told from no reader at all.
         assert_eq!(notes.len(), 4, "{notes:?}");
         assert!(notes[0].ends_with("for serial ports of USB devices: 3"));
+        // The port is written the way this system writes paths.
+        let named = |port: &str| Path::new("/dev").join(port).display().to_string();
         assert_eq!(
             notes[1],
-            "/dev/ttyACM0 is USB device 2341:0043: not a reader Omniboy knows"
+            format!(
+                "{} is USB device 2341:0043: not a reader Omniboy knows",
+                named("ttyACM0")
+            )
         );
-        assert_eq!(notes[2], "/dev/ttyACM1 is USB device 16d0:123d: the reader");
+        assert_eq!(
+            notes[2],
+            format!("{} is USB device 16d0:123d: the reader", named("ttyACM1"))
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
