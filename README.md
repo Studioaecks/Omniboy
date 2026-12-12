@@ -123,6 +123,25 @@ press Enter. Backspace deletes. The game's own letter grid still works with
 the arrow keys and Enter. Letter keys and Shift go back to being game
 buttons when the naming screen closes.
 
+### Checking that a game works
+
+`omniboy --try` starts a game without you playing it, lets it run for ten
+seconds of game time, and reports what happened: which system and core,
+whether the graphics card draws it, how fast it ran compared with full
+speed, and whether a picture and sound came out. Give it one game file or
+a folder of them:
+
+```
+omniboy --try games
+```
+
+On Windows, type `.\omniboy.exe --try games` in a terminal opened in the
+Omniboy folder. The report is printed and also written to
+`omniboy-data/try-report.txt`. A trial keeps its own data under
+`omniboy-data/try` and never reads or changes your saves. It is the quick
+way to find out which of your games start on a computer, and the report
+is the thing to attach when you tell us about one that does not.
+
 ### What "switching on the PC" does
 
 | Mode | Behaviour | Use it when |

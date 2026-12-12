@@ -847,3 +847,77 @@ fn a_program_for_the_3d_handheld_is_taught_by_its_picture() {
     assert!(show(&mut core, true, 1, Box::Message), "PC on again");
     assert_eq!(fired, 2, "once each time the PC was switched on");
 }
+
+/// The whole program, from outside: `omniboy --try` starts the test game
+/// with nobody at the controls and reports on it, without touching the
+/// saves. Needs OMNIBOY_TEST_CORE.
+#[test]
+fn the_program_tries_a_game_and_reports() {
+    use std::process::Command;
+
+    let _turn = ONE_CORE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(core_path) = std::env::var_os("OMNIBOY_TEST_CORE").map(PathBuf::from) else {
+        eprintln!("OMNIBOY_TEST_CORE is not set, skipping");
+        return;
+    };
+    // A copy of the program in a folder of its own, as when unpacked.
+    let built = PathBuf::from(env!("CARGO_BIN_EXE_omniboy"));
+    let dir = std::env::temp_dir().join(format!("omniboy-try-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("games")).unwrap();
+    let program = dir.join(built.file_name().unwrap());
+    std::fs::copy(&built, &program).unwrap();
+    std::fs::write(dir.join("games/tiny.gb"), tiny_game()).unwrap();
+    std::fs::write(dir.join("games/tiny.sav"), [0x55; 8192]).unwrap();
+    std::fs::write(dir.join("games/letter.txt"), "not a game").unwrap();
+
+    let out = Command::new(&program)
+        .arg("--try")
+        .arg(dir.join("games"))
+        .arg("--core")
+        .arg(&core_path)
+        .args(["--frames", "120"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{text}\n{said}");
+    assert!(text.contains("== tiny.gb =="), "{text}");
+    assert!(
+        text.contains("system:   Game Boy or Game Boy Color"),
+        "{text}"
+    );
+    assert!(text.contains("ran:      120 of 120 frames"), "{text}");
+    assert!(text.contains("result:   starts and runs"), "{text}");
+    assert!(text.contains("1 of 1 started and ran."), "{text}");
+
+    // The report is kept beside the program's data, and the trial kept
+    // away from the saves and from the save beside the game.
+    let kept = std::fs::read_to_string(dir.join("omniboy-data/try-report.txt")).unwrap();
+    assert_eq!(kept, text);
+    assert_eq!(
+        std::fs::read_dir(dir.join("omniboy-data/saves"))
+            .unwrap()
+            .count(),
+        0
+    );
+    assert_eq!(
+        std::fs::read(dir.join("games/tiny.sav")).unwrap(),
+        [0x55; 8192]
+    );
+
+    // A file that is no game makes the trial fail, and says so.
+    std::fs::write(dir.join("games/broken.gb"), "not a game either").unwrap();
+    let out = Command::new(&program)
+        .arg("--try")
+        .arg(dir.join("games"))
+        .arg("--core")
+        .arg(&core_path)
+        .args(["--frames", "30"])
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!out.status.success(), "{text}");
+    assert!(text.contains("1 of 2 started and ran."), "{text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

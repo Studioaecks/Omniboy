@@ -1,0 +1,312 @@
+//! Trying a game without playing it.
+//!
+//! `omniboy --try GAME` starts a game the way playing it would, lets it run
+//! for ten seconds of game time with nobody at the controls, and says what
+//! happened: what the game is, which core ran it and how, how fast it went,
+//! and whether a picture and sound came out. It is the quick answer to
+//! "does this game work on this computer", for one game or a whole folder.
+//!
+//! A trial keeps its own data folder, so it never reads or changes the
+//! player's saves.
+
+use super::{Places, Session, gl, list_games};
+use omniboy::library::Platform;
+use omniboy::retro;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+use winit::application::ApplicationHandler;
+use winit::event::WindowEvent;
+use winit::event_loop::{ActiveEventLoop, EventLoop};
+use winit::window::WindowId;
+
+/// Game time each game is given, in frames.
+pub const FRAMES: u32 = 600;
+/// The longest one game may take to get through them.
+const LONGEST: Duration = Duration::from_secs(30);
+/// The picture is looked at on every this-many-th frame.
+const LOOK_EVERY: u32 = 30;
+/// Slower than this share of full speed is too slow to play.
+const PLAYABLE: f64 = 0.9;
+
+pub struct Trial {
+    pub places: Places,
+    pub core: Option<PathBuf>,
+    /// Game files and folders of game files, as given.
+    pub wanted: Vec<PathBuf>,
+    pub frames: u32,
+}
+
+/// What trying the games came to.
+pub struct Outcome {
+    pub report: String,
+    pub tried: usize,
+    pub failed: usize,
+}
+
+/// Lends an OpenGL context, or says why it cannot.
+type Lender<'a> = dyn FnMut() -> Option<Box<dyn retro::GlHost>> + 'a;
+
+impl Trial {
+    /// The game files to try: each file given, and every game file in each
+    /// folder given.
+    fn games(&self) -> Vec<PathBuf> {
+        let mut games = Vec::new();
+        for path in &self.wanted {
+            if path.is_dir() {
+                games.extend(list_games(path, &[]));
+            } else {
+                games.push(path.clone());
+            }
+        }
+        games
+    }
+
+    /// Tries every game with the event loop running, so that a core that
+    /// draws with the graphics card can be lent a context.
+    pub fn run(self) -> Outcome {
+        let games = self.games();
+        struct Runner<'a> {
+            trial: &'a Trial,
+            games: &'a [PathBuf],
+            outcome: Option<Outcome>,
+        }
+        impl ApplicationHandler for Runner<'_> {
+            fn resumed(&mut self, el: &ActiveEventLoop) {
+                if self.outcome.is_none() {
+                    let mut lend = || match gl::Lent::new(el) {
+                        Ok(lent) => Some(Box::new(lent) as Box<dyn retro::GlHost>),
+                        Err(_) => None,
+                    };
+                    self.outcome = Some(self.trial.try_all(self.games, &mut lend));
+                }
+                el.exit();
+            }
+            fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, _: WindowEvent) {}
+        }
+        let mut runner = Runner {
+            trial: &self,
+            games: &games,
+            outcome: None,
+        };
+        if let Ok(event_loop) = EventLoop::new() {
+            let _ = event_loop.run_app(&mut runner);
+        }
+        // With no screen to open an event loop on, the games are tried
+        // without a graphics card.
+        runner
+            .outcome
+            .unwrap_or_else(|| self.try_all(&games, &mut || None))
+    }
+
+    fn try_all(&self, games: &[PathBuf], lend: &mut Lender) -> Outcome {
+        let mut report = format!("Omniboy {} trying games\n", env!("CARGO_PKG_VERSION"));
+        let mut failed = 0;
+        for game in games {
+            let (lines, ok) = self.try_one(game, lend);
+            report.push_str(&format!(
+                "\n== {} ==\n",
+                game.file_name().unwrap_or_default().to_string_lossy()
+            ));
+            for (what, text) in lines {
+                report.push_str(&format!("{:<9} {text}\n", format!("{what}:")));
+            }
+            failed += usize::from(!ok);
+        }
+        if games.is_empty() {
+            report.push_str("\nNo game files were found to try.\n");
+        } else {
+            report.push_str(&format!(
+                "\n{} of {} started and ran.\n",
+                games.len() - failed,
+                games.len()
+            ));
+        }
+        Outcome {
+            report,
+            tried: games.len(),
+            failed,
+        }
+    }
+
+    /// Starts one game, runs it and describes what happened as lines of
+    /// (what, text). The flag is false when the game did not start or
+    /// showed nothing.
+    fn try_one(&self, game: &Path, lend: &mut Lender) -> (Vec<(&'static str, String)>, bool) {
+        let mut lines = Vec::new();
+        let mut gl_version = None;
+        let mut lend_and_note = || {
+            let lent = lend();
+            gl_version = lent.as_ref().map(|g| g.version());
+            lent
+        };
+        let begun = Instant::now();
+        let started = Session::start(game, &self.places, self.core.as_deref(), &mut lend_and_note);
+        let mut session = match started {
+            Ok(session) => session,
+            Err(e) => {
+                lines.push(("result", format!("does not start: {e:#}")));
+                return (lines, false);
+            }
+        };
+        let start_time = begun.elapsed();
+        let system = match session.info.platform {
+            Platform::GameBoy => "Game Boy or Game Boy Color",
+            Platform::GameBoyAdvance => "Game Boy Advance",
+            Platform::DualScreen => "dual-screen handheld",
+            Platform::DualScreen3D => "3D dual-screen handheld",
+            Platform::Unknown => "unknown",
+        };
+        lines.push(("system", system.into()));
+        lines.push((
+            "title",
+            session.info.title.clone().unwrap_or_else(|| "none".into()),
+        ));
+        lines.push((
+            "PC",
+            match (&session.profile, session.teachable) {
+                (Some(p), false) => format!("{}, built in", p.label),
+                (Some(p), true) => format!("{}; Teach the PC can replace it", p.label),
+                (None, _) => "not known yet: show it with Teach the PC".into(),
+            },
+        ));
+        lines.push((
+            "core",
+            retro::describe(&session.core_file)
+                .unwrap_or_else(|e| format!("{} ({e})", session.core_file.display())),
+        ));
+        lines.push((
+            "drawing",
+            match (session.core.uses_gl(), gl_version) {
+                (true, Some((major, minor))) => {
+                    format!("with the graphics card (OpenGL {major}.{minor})")
+                }
+                (true, None) => "with the graphics card".into(),
+                (false, _) => "by the processor alone".into(),
+            },
+        ));
+
+        // Run it, looking at the picture now and then.
+        let mut looks = HashSet::new();
+        let mut sound = false;
+        let mut ran = 0;
+        let running = Instant::now();
+        while ran < self.frames && running.elapsed() < LONGEST {
+            session.core.run_frame();
+            ran += 1;
+            sound |= session.core.take_audio().iter().any(|&s| s != 0);
+            if ran % LOOK_EVERY == 0 {
+                looks.insert(session.core.with_frame(|frame, _, _| fingerprint(frame)));
+            }
+        }
+        let took = running.elapsed().as_secs_f64().max(1e-6);
+        let speed = ran as f64 / took / session.core.fps;
+        let slow = speed < PLAYABLE;
+        lines.push((
+            "ran",
+            format!(
+                "{ran} of {} frames in {took:.1} s after {:.1} s to start: {speed:.2} times full speed{}",
+                self.frames,
+                start_time.as_secs_f64(),
+                if slow { ", too slow to play" } else { "" }
+            ),
+        ));
+        let (width, height, colours) = session.core.with_frame(|frame, w, h| {
+            let colours: HashSet<u32> = frame.iter().take(w * h).copied().collect();
+            (w, h, colours.len())
+        });
+        let blank = width == 0 || (colours <= 1 && looks.len() <= 1);
+        lines.push((
+            "picture",
+            if width == 0 {
+                "none came out".into()
+            } else {
+                format!(
+                    "{width} x {height}, {colours} colours at the end, {} different pictures in {} looks{}",
+                    looks.len(),
+                    ran / LOOK_EVERY,
+                    if blank { ": nothing was drawn" } else { "" }
+                )
+            },
+        ));
+        lines.push(("sound", if sound { "yes" } else { "silent so far" }.into()));
+        let ram = match session.info.platform {
+            Platform::GameBoy => 0xC000,
+            Platform::DualScreen3D => 0x0800_0000,
+            _ => 0x0200_0000,
+        };
+        lines.push((
+            "memory",
+            if session.core.read(ram).is_some() {
+                "readable"
+            } else {
+                "not shown by this core: Teach the PC goes by the picture"
+            }
+            .into(),
+        ));
+        lines.push((
+            "result",
+            if blank {
+                "starts, but shows nothing"
+            } else if slow {
+                "starts and runs, but too slowly"
+            } else {
+                "starts and runs"
+            }
+            .into(),
+        ));
+        (lines, !blank)
+    }
+}
+
+/// A number that changes when the picture does.
+fn fingerprint(frame: &[u32]) -> u64 {
+    frame.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &p| {
+        (hash ^ p as u64).wrapping_mul(0x0000_0100_0000_01b3)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_fingerprint_follows_the_picture() {
+        let a = vec![0x112233u32; 64];
+        let mut b = a.clone();
+        assert_eq!(fingerprint(&a), fingerprint(&b));
+        b[40] = 0x112234;
+        assert_ne!(fingerprint(&a), fingerprint(&b));
+    }
+
+    #[test]
+    fn a_file_that_is_no_game_is_reported_and_counted() {
+        let dir = std::env::temp_dir().join(format!("omniboy-try-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("data/saves")).unwrap();
+        std::fs::create_dir_all(dir.join("games")).unwrap();
+        std::fs::write(dir.join("games/letter.gb"), b"this is not a game").unwrap();
+        std::fs::write(dir.join("games/notes.txt"), b"nor is this").unwrap();
+        let trial = Trial {
+            places: Places {
+                program_dir: dir.clone(),
+                data: dir.join("data"),
+                games: dir.join("games"),
+            },
+            core: None,
+            wanted: vec![dir.join("games")],
+            frames: FRAMES,
+        };
+        // A folder is tried game file by game file.
+        assert_eq!(trial.games(), [dir.join("games/letter.gb")]);
+        let outcome = trial.try_all(&trial.games(), &mut || None);
+        assert_eq!((outcome.tried, outcome.failed), (1, 1));
+        assert!(
+            outcome.report.contains("== letter.gb =="),
+            "{}",
+            outcome.report
+        );
+        assert!(outcome.report.contains("result:   does not start: "));
+        assert!(outcome.report.contains("0 of 1 started and ran."));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}

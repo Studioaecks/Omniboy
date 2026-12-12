@@ -8,6 +8,7 @@ mod audio;
 #[cfg(feature = "gamepad")]
 mod gamepad;
 mod gl;
+mod trial;
 
 use anyhow::{Context as _, Result, bail};
 use omniboy::handoff::{self, Mode, account};
@@ -73,6 +74,16 @@ Usage: omniboy [GAME FILE] [OPTIONS]
                        linux folder of the package.
   --restore-desktop    Make this account sign in to its normal desktop
                        again, then exit. Undoes Start in the game.
+  --try PATH           Try a game without playing it: start it, let it
+                       run for ten seconds of game time, and report
+                       whether it started, how fast it ran and whether
+                       a picture and sound came out. PATH is a game
+                       file or a folder of them, and --try can be given
+                       more than once. Saves are not touched. The
+                       report is also written to try-report.txt in the
+                       omniboy-data folder.
+  --frames N           With --try: how many frames to run each game for
+                       (600 unless given).
   --cores              List the emulator cores in the cores folder with
                        their versions, then exit.
   --version            Show the version of Omniboy, then exit.
@@ -154,6 +165,10 @@ struct Options {
     windowed: bool,
     /// Omniboy is the whole login session, with nothing else running.
     session: bool,
+    /// Games, or folders of games, to try without playing them.
+    try_games: Vec<PathBuf>,
+    /// How many frames each of them runs for.
+    frames: Option<u32>,
 }
 
 fn parse_args() -> Result<Option<Options>> {
@@ -163,6 +178,8 @@ fn parse_args() -> Result<Option<Options>> {
         handoff: None,
         windowed: false,
         session: false,
+        try_games: Vec::new(),
+        frames: None,
     };
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
@@ -185,6 +202,20 @@ fn parse_args() -> Result<Option<Options>> {
             Some("--version") => {
                 println!("Omniboy {}", env!("CARGO_PKG_VERSION"));
                 std::process::exit(0);
+            }
+            Some("--try") => o.try_games.push(
+                args.next()
+                    .context("--try needs a game or a folder")?
+                    .into(),
+            ),
+            Some("--frames") => {
+                let value = args.next().context("--frames needs a number")?;
+                let frames = value.to_string_lossy().parse::<u32>().ok();
+                o.frames = Some(
+                    frames
+                        .filter(|&n| n > 0)
+                        .context("--frames needs a number above zero")?,
+                );
             }
             Some("--core") => o.core = Some(args.next().context("--core needs a path")?.into()),
             Some("--handoff") => {
@@ -337,6 +368,8 @@ struct Session {
     typist: Typist,
     save_path: PathBuf,
     saved: Vec<u8>,
+    /// The core file that runs it.
+    core_file: PathBuf,
     /// One line about the game, shown in the menu.
     label: String,
     info: library::RomInfo,
@@ -447,6 +480,7 @@ impl Session {
             typist: Typist::default(),
             save_path,
             saved,
+            core_file: core_path,
             label,
             info,
             teachable,
@@ -1913,12 +1947,64 @@ impl ApplicationHandler for App {
     }
 }
 
+/// The options that only print something and exit.
+const PRINTING: [&str; 6] = [
+    "-h",
+    "--help",
+    "--cores",
+    "--version",
+    "--try",
+    "--restore-desktop",
+];
+
+/// On Windows, a program without a console window prints nowhere, even
+/// when it is started from a terminal. For the options that only print,
+/// borrow the console of the terminal Omniboy was started from. Output
+/// that is sent to a file or another program is left alone.
+#[cfg(windows)]
+fn borrow_console() {
+    use windows_sys::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
+    if std::env::args().any(|arg| PRINTING.contains(&arg.as_str())) {
+        // Failing only means there is no terminal to print to.
+        unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+    }
+}
+
+#[cfg(not(windows))]
+fn borrow_console() {
+    let _ = PRINTING;
+}
+
 fn main() -> Result<()> {
+    borrow_console();
     let Some(options) = parse_args()? else {
         print!("{HELP}");
         return Ok(());
     };
-    let places = Places::find()?;
+    let mut places = Places::find()?;
+    if !options.try_games.is_empty() {
+        // A trial keeps to a data folder of its own, away from the saves.
+        let report_file = places.data.join("try-report.txt");
+        places.data = places.data.join("try");
+        std::fs::create_dir_all(places.data.join("saves"))?;
+        let outcome = trial::Trial {
+            places,
+            core: options.core,
+            wanted: options.try_games,
+            frames: options.frames.unwrap_or(trial::FRAMES),
+        }
+        .run();
+        print!("{}", outcome.report);
+        match std::fs::write(&report_file, &outcome.report) {
+            Ok(()) => eprintln!("The report is also in {}", report_file.display()),
+            Err(e) => eprintln!("The report could not be written: {e}"),
+        }
+        std::process::exit(if outcome.tried > 0 && outcome.failed == 0 {
+            0
+        } else {
+            1
+        });
+    }
     let config = places.load_config();
     let _ = LOG.set(places.data.join("omniboy.log"));
     let as_desktop = account::is_desktop() || options.session;

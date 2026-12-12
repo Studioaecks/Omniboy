@@ -61,6 +61,9 @@ Two rules hold for every version:
       texts of the emulator cores and where their source code is, the exact
       version of each core, and the licences of the Rust packages Omniboy
       is built from.
+- [x] `omniboy --try`: start a game or a folder of games with nobody at
+      the controls and report whether each one started, how fast it ran
+      and whether picture and sound came out.
 - The first public release, for Windows, Linux and macOS. Nothing is
   published before v1.0.
 
