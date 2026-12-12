@@ -156,3 +156,39 @@ fn the_program_has_windows_read_file_names_as_unicode() {
     );
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// Looking for a cartridge reader goes through the system's own lists of
+/// what is plugged in: the registry on Windows, the device tree on macOS,
+/// the system folders on Linux. On a machine with no reader the search
+/// ends with words for the player and a log of where it looked, which is
+/// also written to the build log here, since that is the only place the
+/// search is seen on all three systems. (With a reader plugged in, this
+/// copies its cartridge into the test's own folder. Nothing is ever
+/// written to a cartridge.)
+#[test]
+#[cfg(feature = "reader")]
+fn a_reader_that_is_not_there_is_looked_for_and_the_search_kept() {
+    use std::io::Write;
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = scratch("reader");
+    let program = program_in(&dir);
+    let out = std::process::Command::new(&program)
+        .arg("--read-cartridge")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stdout);
+    let log = std::fs::read_to_string(dir.join("omniboy-data").join("reader-log.txt"))
+        .expect("the log of the search");
+    let _ = writeln!(
+        std::io::stderr(),
+        "the search for a cartridge reader on this machine:\n{log}"
+    );
+    assert!(log.starts_with("Omniboy "), "{log}");
+    assert!(log.contains("looking for the reader"), "{log}");
+    if !log.contains("At the reader on") {
+        assert_eq!(out.status.code(), Some(1), "{said}");
+        assert!(said.contains("GB Operator"), "{said}");
+        assert!(said.contains("reader-log.txt"), "{said}");
+    }
+    std::fs::remove_dir_all(&dir).ok();
+}
