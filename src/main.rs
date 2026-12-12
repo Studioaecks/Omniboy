@@ -99,7 +99,10 @@ Usage: omniboy [GAME FILE] [OPTIONS]
                        report is also written to try-report.txt in the
                        omniboy-data folder.
   --frames N           With --try: how many frames to run each game for
-                       (600 unless given).
+                       (600 unless given). With a GAME FILE and no
+                       --try: play that many frames in the window with
+                       nobody at the controls, then save and close. A
+                       check of the window, the sound and the save.
   --read-cartridge     Copy the cartridge in a GB Operator reader, and its
                        save, into the games folder, then exit. For Game
                        Boy and Game Boy Color cartridges. Nothing is ever
@@ -1182,6 +1185,13 @@ struct App {
     mouse: Mouse,
     next_tick: Instant,
     frames_since_save: u32,
+    /// Frames of the game played so far, and after how many to save and
+    /// close when Omniboy was started to play by itself (`--frames`).
+    played: u32,
+    stop_after: Option<u32>,
+    /// Omniboy is closing because it could not do what it was started
+    /// for, and should end with a failure.
+    failed: bool,
     #[cfg(feature = "audio")]
     audio: Option<audio::Audio>,
     /// When to try next to open a sound output that is missing.
@@ -1194,6 +1204,9 @@ struct App {
 
 impl App {
     fn load_game(&mut self, game: &Path, el: &ActiveEventLoop) {
+        // The game is remembered for next time, when Omniboy may be
+        // started from another folder: by its whole path, then.
+        let game = &std::path::absolute(game).unwrap_or_else(|_| game.to_path_buf());
         // A game dropped on the window while another is played takes its
         // place, once that one is saved.
         if self.session.is_some() && !self.may_leave(Item::ChangeGame) {
@@ -1536,6 +1549,21 @@ impl App {
                 self.frames_since_save += 1;
                 if self.frames_since_save >= AUTOSAVE_FRAMES {
                     self.save();
+                }
+                self.played += 1;
+                if self.stop_after.is_some_and(|frames| self.played >= frames) {
+                    let safe = self.save();
+                    report!(
+                        "played {} frames as asked, closing{}",
+                        self.played,
+                        if safe {
+                            ""
+                        } else {
+                            " (the save could not be written)"
+                        }
+                    );
+                    self.failed = !safe;
+                    self.quit(el);
                 }
             }
             Screen::Leaving { frame } => {
@@ -2453,6 +2481,7 @@ impl ApplicationHandler for App {
             }
             Err(e) => {
                 trouble::tell(&format!("Omniboy could not open its window: {e:#}"));
+                self.failed = true;
                 el.exit();
                 return;
             }
@@ -2469,6 +2498,18 @@ impl ApplicationHandler for App {
             }
             (_, Some(game)) => self.load_game(&game, el),
             (_, None) => self.show_games(),
+        }
+        if self.stop_after.is_some() && !matches!(self.screen, Screen::Playing) {
+            // Started to play by itself, and there is nothing to play.
+            let why = match (&self.screen, &self.note) {
+                (Screen::Twice, _) => "another Omniboy is running from this folder".into(),
+                (_, Some(note)) => note.clone(),
+                _ => "no game was named".into(),
+            };
+            report!("--frames: no game is running ({why})");
+            self.failed = true;
+            el.exit();
+            return;
         }
         if matches!(self.screen, Screen::NeedGame) && self.note.is_none() {
             self.note = self.config_note.take();
@@ -2672,6 +2713,7 @@ fn run() -> Result<()> {
             .unwrap_or(Mode::Desktop)
     };
     let claim = claim(&places.data);
+    let stop_after = options.frames;
     let mut app = App {
         claim,
         places,
@@ -2707,6 +2749,9 @@ fn run() -> Result<()> {
         mouse: Mouse::default(),
         next_tick: Instant::now(),
         frames_since_save: 0,
+        played: 0,
+        stop_after,
+        failed: false,
         #[cfg(feature = "audio")]
         audio: None,
         #[cfg(feature = "audio")]
@@ -2716,6 +2761,10 @@ fn run() -> Result<()> {
     };
     let event_loop = EventLoop::new()?;
     event_loop.run_app(&mut app)?;
+    if app.failed {
+        // What went wrong was said when it happened.
+        std::process::exit(1);
+    }
     Ok(())
 }
 

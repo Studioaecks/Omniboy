@@ -1160,6 +1160,8 @@ fn games_in_folders_named_in_any_language_start() {
             .unwrap();
         let text = String::from_utf8_lossy(&out.stdout).into_owned();
         let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        // Into the build log, where it shows how each system ran it.
+        to_the_log(&format!("{name} tried through the program:\n{text}"));
         assert!(out.status.success(), "{name}\n{text}\n{said}");
         // On a slow machine "but too slowly" follows, which is no matter
         // here.
@@ -1173,6 +1175,95 @@ fn games_in_folders_named_in_any_language_start() {
         }
     }
     let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+}
+
+/// Writes to the build log. What a test prints the usual way is kept back
+/// unless the test fails; this is for what is worth seeing when it
+/// passes, such as how a machine nobody sits at ran a game.
+fn to_the_log(words: &str) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "{words}");
+}
+
+/// Omniboy itself, with its window, playing a game: the whole of it, as a
+/// player starts it, on every system that has a screen to open a window
+/// on. `--frames` has it play by itself and close, so nobody needs to
+/// press anything: the window opens, the core runs the game in it, sound
+/// is asked for, the save is written and Omniboy ends well. A program
+/// that is still running after four minutes is stopped, and that is a
+/// failure.
+#[test]
+fn the_program_plays_in_its_window_and_closes_by_itself() {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let _turn = ONE_CORE.lock().unwrap_or_else(|e| e.into_inner());
+    let screen = ["DISPLAY", "WAYLAND_DISPLAY"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some());
+    if cfg!(target_os = "linux") && !screen {
+        eprintln!("there is no screen to open a window on, skipping");
+        return;
+    }
+    let games = [
+        ("OMNIBOY_TEST_CORE", "Clock.gb", tiny_clock_game()),
+        ("OMNIBOY_TEST_DS_CORE", "Dual.nds", tiny_dual_screen_game()),
+        ("OMNIBOY_TEST_3DS_CORE", "Deep.3dsx", tiny_3d_program()),
+    ];
+    let built = PathBuf::from(env!("CARGO_BIN_EXE_omniboy"));
+    let dir = std::env::temp_dir().join(format!("omniboy-window-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("games")).unwrap();
+    let program = dir.join(built.file_name().unwrap());
+    std::fs::copy(&built, &program).unwrap();
+    for (env, name, game) in games {
+        let Some(core_path) = std::env::var_os(env).map(PathBuf::from) else {
+            eprintln!("{env} is not set, skipping {name}");
+            continue;
+        };
+        let file = dir.join("games").join(name);
+        std::fs::write(&file, game).unwrap();
+        let said = dir.join("said.txt");
+        let mut child = Command::new(&program)
+            .arg("--windowed")
+            .arg("--core")
+            .arg(&core_path)
+            .arg(&file)
+            .args(["--frames", "90"])
+            .stdout(Stdio::null())
+            .stderr(std::fs::File::create(&said).unwrap())
+            .spawn()
+            .unwrap();
+        let begun = Instant::now();
+        let ended = loop {
+            match child.try_wait().unwrap() {
+                Some(status) => break Some(status),
+                None if begun.elapsed() > Duration::from_secs(240) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+                None => std::thread::sleep(Duration::from_millis(100)),
+            }
+        };
+        let said = std::fs::read_to_string(&said).unwrap_or_default();
+        to_the_log(&format!(
+            "{name} played in the window for {:.1} s, ended {ended:?}, and said:\n{said}",
+            begun.elapsed().as_secs_f64()
+        ));
+        let ended = ended.unwrap_or_else(|| panic!("{name}: Omniboy did not close by itself"));
+        assert!(ended.success(), "{name}: {ended:?}\n{said}");
+        assert!(said.contains("played 90 frames as asked"), "{name}\n{said}");
+    }
+    if std::env::var_os("OMNIBOY_TEST_CORE").is_some() {
+        // The game with a clock was saved as Omniboy closed, and is the
+        // game to start with next time.
+        let save = std::fs::read(dir.join("omniboy-data/saves/Clock.sav")).expect("the save");
+        assert_eq!(save.len(), 0x8000 + 48, "save memory plus the clock");
+        let settings = std::fs::read_to_string(dir.join("omniboy-data/config.toml")).unwrap();
+        assert!(settings.contains("Clock.gb"), "{settings}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The core for the 3D handheld draws with a graphics card that Omniboy

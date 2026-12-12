@@ -251,6 +251,11 @@ Omniboy folder. The report is printed and also written to
 way to find out which of your games start on a computer, and the report
 is the thing to attach when you tell us about one that does not.
 
+To check the whole of Omniboy on a computer, window and sound and save
+included, have it play a game by itself: `omniboy GAME --frames 600`
+plays ten seconds of the game in the window with nobody at the controls,
+then saves and closes. `--windowed` keeps that in a window.
+
 ### What "switching on the PC" does
 
 | Mode | Behaviour | Use it when |
