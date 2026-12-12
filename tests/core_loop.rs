@@ -1107,3 +1107,88 @@ fn a_save_beside_a_dual_screen_game_reaches_its_core() {
     assert!(std::fs::read(dir.join("games/Packed.dsv")).unwrap() == kept);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The core for the 3D handheld draws with a graphics card that Omniboy
+/// lends it: a hidden window, a picture to draw into, and reading that
+/// picture back. This runs the whole of it through the program itself.
+///
+/// It needs a system that can draw with OpenGL 4.3, which a build machine
+/// has only where a stand-in is set up. So it runs where OMNIBOY_TEST_GL
+/// is set (and OMNIBOY_TEST_3DS_CORE names the core). When
+/// OMNIBOY_TEST_GL names a folder, the files in it are put beside the
+/// program first: on Windows that is how a stand-in graphics driver is
+/// given to one program alone.
+#[test]
+fn the_3d_core_draws_with_a_lent_graphics_card() {
+    use std::process::Command;
+
+    let _turn = ONE_CORE.lock().unwrap_or_else(|e| e.into_inner());
+    let (Some(core_path), Some(gl)) = (
+        std::env::var_os("OMNIBOY_TEST_3DS_CORE").map(PathBuf::from),
+        std::env::var_os("OMNIBOY_TEST_GL").map(PathBuf::from),
+    ) else {
+        eprintln!("OMNIBOY_TEST_3DS_CORE and OMNIBOY_TEST_GL are not both set, skipping");
+        return;
+    };
+    let built = PathBuf::from(env!("CARGO_BIN_EXE_omniboy"));
+    let dir = std::env::temp_dir().join(format!("omniboy-gl-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("games")).unwrap();
+    let program = dir.join(built.file_name().unwrap());
+    std::fs::copy(&built, &program).unwrap();
+    if gl.is_dir() {
+        for entry in std::fs::read_dir(&gl).unwrap() {
+            let file = entry.unwrap().path();
+            if file.is_file() {
+                std::fs::copy(&file, dir.join(file.file_name().unwrap())).unwrap();
+            }
+        }
+    }
+    let game = dir.join("games/test.3dsx");
+    std::fs::write(&game, tiny_3d_program()).unwrap();
+
+    let out = Command::new(&program)
+        .arg("--try")
+        .arg(&game)
+        .arg("--core")
+        .arg(&core_path)
+        .args(["--frames", "60"])
+        // The handheld's own size, whatever screen the machine has.
+        .env("OMNIBOY_3DS_SCALE", "1")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    let said = String::from_utf8_lossy(&out.stderr);
+    let log = std::fs::read_to_string(dir.join("omniboy-data/omniboy.log")).unwrap_or_default();
+    let all = format!("{text}\n{said}\n{log}");
+    assert!(out.status.success(), "{all}");
+    assert!(text.contains("system:   3D dual-screen handheld"), "{all}");
+    assert!(
+        text.contains("drawing:  with the graphics card"),
+        "the core did not draw with the lent graphics card:\n{all}"
+    );
+    assert!(text.contains("ran:      60 of 60 frames"), "{all}");
+    // Both screens came back the right size, and not as one flat colour:
+    // the test program paints the upper screen and the lower one.
+    assert!(text.contains("picture:  400 x 480, 3 colours"), "{all}");
+    assert!(text.contains("result:   starts and runs"), "{all}");
+
+    // Finer drawing goes through the same lent picture, twice the size.
+    let out = Command::new(&program)
+        .arg("--try")
+        .arg(&game)
+        .arg("--core")
+        .arg(&core_path)
+        .args(["--frames", "30"])
+        .env("OMNIBOY_3DS_SCALE", "2")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{text}\n{said}");
+    assert!(
+        text.contains("picture:  800 x 960 (2 times the handheld's own size), 3 colours"),
+        "{text}\n{said}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
