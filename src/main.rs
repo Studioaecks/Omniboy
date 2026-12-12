@@ -184,6 +184,17 @@ struct Config {
     folders: Vec<PathBuf>,
 }
 
+/// The start screen's words when there is no game to list. Each fits the
+/// window Omniboy opens with `--windowed`, 40 letters wide.
+const NO_GAMES: [&str; 3] = [
+    "Drop your game file onto this window",
+    "or put it in Omniboy's games folder",
+    "Play a copy of your own cartridge",
+];
+
+/// Said above a game whose save cannot be written, over the reason.
+const SAVE_TROUBLE: &str = "The game cannot be saved here";
+
 /// How many played games are remembered.
 const RECENT_GAMES: usize = 12;
 /// Rows of the game list that fit on the start screen.
@@ -538,6 +549,102 @@ fn claim(data: &Path) -> Claim {
     }
 }
 
+/// Whether a save can be written in `saves`, found out by writing a small
+/// file there and taking it away again. A game of a core that keeps its
+/// own saves never passes one through Omniboy's hands, so this is the only
+/// way to know before the player's progress is lost.
+fn can_keep_saves(saves: &Path) -> std::io::Result<()> {
+    let probe = saves.join("can-write.tmp");
+    std::fs::write(&probe, [0u8; 4096])?;
+    // Writing it was the answer. Another program may be looking at the
+    // new file for a moment, and one left behind does no harm.
+    let _ = std::fs::remove_file(&probe);
+    Ok(())
+}
+
+/// A reason from the system in the fewest words: without the number it
+/// ends with.
+fn plainly(reason: &std::io::Error) -> String {
+    let words = reason.to_string();
+    let words = words.split(" (os error").next().unwrap_or_default();
+    words.trim_end_matches('.').to_string()
+}
+
+/// What Omniboy knows about a save of the running game that cannot be
+/// written, and what it has said about it.
+#[derive(Default)]
+struct Unsaved {
+    /// Why the save cannot be written, for as long as that is so. Shown
+    /// above the game.
+    reason: Option<String>,
+    /// The way of leaving the game that was held back because of it.
+    /// Chosen once more, it leaves without saving.
+    held: Option<Item>,
+}
+
+impl Unsaved {
+    /// A game has just started, and its saves folder was asked whether it
+    /// takes a file: the warning comes before the first minute is played,
+    /// not after the last.
+    fn at_start(folder: std::io::Result<()>) -> Unsaved {
+        let mut unsaved = Unsaved::default();
+        unsaved.record(folder);
+        unsaved
+    }
+
+    /// Takes in how a try at saving went: the game's save written, nothing
+    /// new to write, or the system's refusal. With nothing new to write, a
+    /// folder that refused before is asked again through `folder_takes`,
+    /// so that the warning goes when the trouble does. True means the game
+    /// holds nothing unwritten.
+    fn after(
+        &mut self,
+        tried: std::io::Result<bool>,
+        folder_takes: impl FnOnce() -> std::io::Result<()>,
+    ) -> bool {
+        let safe = tried.is_ok();
+        self.record(match tried {
+            Ok(true) => Ok(()),
+            Ok(false) if self.reason.is_some() => folder_takes(),
+            Ok(false) => Ok(()),
+            Err(e) => Err(e),
+        });
+        safe
+    }
+
+    /// Keeps the reason a save was refused, or forgets it once one is
+    /// taken.
+    fn record(&mut self, kept: std::io::Result<()>) {
+        match kept {
+            Ok(()) => self.reason = None,
+            Err(e) => {
+                let reason = plainly(&e);
+                // Once, not every ten seconds for as long as it lasts.
+                if self.reason.as_ref() != Some(&reason) {
+                    report!("the game's save cannot be written: {e}");
+                }
+                self.reason = Some(reason);
+            }
+        }
+    }
+
+    /// Asked when the player leaves the game by `by`, after a try at
+    /// saving that left the game `safe` or not. The first time an unsaved
+    /// game is left, the answer is the words that hold the player back.
+    /// The same way of leaving chosen again goes through.
+    fn leave(&mut self, safe: bool, by: Item) -> Result<(), String> {
+        if safe || self.held == Some(by) {
+            self.held = None;
+            return Ok(());
+        }
+        self.held = Some(by);
+        Err(format!(
+            "Not saved: {}. Choose it again to leave without saving.",
+            self.reason.as_deref().unwrap_or("the save was not written")
+        ))
+    }
+}
+
 /// Brings in the save that sits beside the game, the first time the game
 /// is played, and returns where Omniboy keeps the game's save. Omniboy
 /// works on its copy: the player's own save file is never changed.
@@ -705,22 +812,22 @@ impl Session {
     /// Writes the battery save if it changed. The previous file is kept
     /// once as `.bak`, and the new one is written whole before it replaces
     /// the old, so a crash or power cut cannot leave half a save.
-    fn save(&mut self) {
+    /// Writes the game's save when it has changed since it was last
+    /// written: true when it wrote, false when there was nothing new. An
+    /// error means the game holds progress that is not on the drive.
+    fn save(&mut self) -> std::io::Result<bool> {
         let now = self.core.save_ram();
         if now.is_empty() || now == self.saved {
-            return;
+            return Ok(false);
         }
         let tmp = self.save_path.with_extension("sav.tmp");
-        let written = std::fs::write(&tmp, &now).and_then(|_| {
-            if self.save_path.exists() {
-                std::fs::copy(&self.save_path, self.save_path.with_extension("sav.bak"))?;
-            }
-            std::fs::rename(&tmp, &self.save_path)
-        });
-        match written {
-            Ok(()) => self.saved = now,
-            Err(e) => report!("could not write the save: {e}"),
+        std::fs::write(&tmp, &now)?;
+        if self.save_path.exists() {
+            std::fs::copy(&self.save_path, self.save_path.with_extension("sav.bak"))?;
         }
+        std::fs::rename(&tmp, &self.save_path)?;
+        self.saved = now;
+        Ok(true)
     }
 
     /// True while the game shows a naming screen Omniboy can type into.
@@ -1031,6 +1138,9 @@ struct App {
     /// What to say on the start screen about a settings file that could
     /// not be used, until it has been shown.
     config_note: Option<String>,
+    /// What is known, and was said, about a save of the running game
+    /// that cannot be written.
+    unsaved: Unsaved,
     /// The player is showing Omniboy where the PC is.
     lesson: Option<Lesson>,
     /// What was known about this game's PC before the lesson, put back if
@@ -1081,9 +1191,13 @@ struct App {
 
 impl App {
     fn load_game(&mut self, game: &Path, el: &ActiveEventLoop) {
-        if let Some(mut old) = self.session.take() {
-            old.save();
+        // A game dropped on the window while another is played takes its
+        // place, once that one is saved.
+        if self.session.is_some() && !self.may_leave(Item::ChangeGame) {
+            return;
         }
+        self.session = None;
+        self.unsaved = Unsaved::default();
         // Made only for a core that draws with the graphics card.
         let mut lend = || match gl::Lent::new(el) {
             Ok(lent) => Some(Box::new(lent) as Box<dyn retro::GlHost>),
@@ -1108,6 +1222,9 @@ impl App {
                 self.session = Some(session);
                 self.screen = Screen::Playing;
                 self.note = None;
+                // Said before the first minute is played, not after the
+                // last.
+                self.unsaved = Unsaved::at_start(can_keep_saves(&self.places.data.join("saves")));
             }
             Err(e) => {
                 report!("{e:#}");
@@ -1264,11 +1381,37 @@ impl App {
         let _ = samples;
     }
 
-    fn save(&mut self) {
-        if let Some(s) = self.session.as_mut() {
-            s.save();
-        }
+    /// Writes the running game's save. False when the game holds progress
+    /// that could not be written; the reason is then shown above the game
+    /// until a save goes through.
+    fn save(&mut self) -> bool {
         self.frames_since_save = 0;
+        let Some(s) = self.session.as_mut() else {
+            return true;
+        };
+        let saves = self.places.data.join("saves");
+        self.unsaved.after(s.save(), || can_keep_saves(&saves))
+    }
+
+    /// Before the running game is left: tries to save it, and holds the
+    /// player back once when that fails, with the reason. Leaving the same
+    /// way a second time goes through without saving. True means go on.
+    fn may_leave(&mut self, by: Item) -> bool {
+        let safe = self.save();
+        let Err(words) = self.unsaved.leave(safe, by) else {
+            return true;
+        };
+        self.note = Some(words);
+        self.silence();
+        let selected = menu_items(self.as_desktop, self.teachable())
+            .iter()
+            .position(|item| *item == by)
+            .unwrap_or(0);
+        self.screen = Screen::Menu {
+            selected,
+            confirm: None,
+        };
+        false
     }
 
     fn silence(&self) {
@@ -1354,6 +1497,9 @@ impl App {
                     self.silence();
                     self.screen = Screen::Choosing { selected: 0 };
                 }
+                // Back in the game: what was said about leaving it
+                // unsaved has to be said again the next time.
+                self.unsaved.held = None;
                 self.frames_since_save += 1;
                 if self.frames_since_save >= AUTOSAVE_FRAMES {
                     self.save();
@@ -1453,14 +1599,27 @@ impl App {
     }
 
     /// Does what a menu entry says, after any question was answered yes.
+    /// The player chose an entry of the menu. One that leaves the game is
+    /// held back once when the game's save cannot be written.
     fn choose(&mut self, item: Item, el: &ActiveEventLoop) {
+        let leaves = matches!(
+            item,
+            Item::ChangeGame | Item::Quit | Item::SignOut | Item::PowerOff
+        );
+        if !leaves || self.may_leave(item) {
+            self.act(item, el);
+        }
+    }
+
+    /// Does what an entry of the menu says, without asking.
+    fn act(&mut self, item: Item, el: &ActiveEventLoop) {
         let failed = |what: &str, e: std::io::Error| Some(format!("Could not {what}: {e}"));
         self.note = match item {
             Item::Back => None,
             Item::ChangeGame => {
-                self.save();
                 self.lesson = None;
                 self.session = None;
+                self.unsaved = Unsaved::default();
                 self.silence();
                 self.show_games();
                 return;
@@ -1469,26 +1628,20 @@ impl App {
                 self.quit(el);
                 return;
             }
-            Item::SignOut => {
-                self.save();
-                match account::sign_out() {
-                    Ok(()) => {
-                        self.quit(el);
-                        return;
-                    }
-                    Err(e) => failed("sign out", e),
+            Item::SignOut => match account::sign_out() {
+                Ok(()) => {
+                    self.quit(el);
+                    return;
                 }
-            }
-            Item::PowerOff => {
-                self.save();
-                match handoff::power_off() {
-                    Ok(()) => {
-                        self.quit(el);
-                        return;
-                    }
-                    Err(e) => failed("power off", e),
+                Err(e) => failed("sign out", e),
+            },
+            Item::PowerOff => match handoff::power_off() {
+                Ok(()) => {
+                    self.quit(el);
+                    return;
                 }
-            }
+                Err(e) => failed("power off", e),
+            },
             Item::BecomeDesktop => match account::become_desktop() {
                 Ok(()) => {
                     self.as_desktop = true;
@@ -1583,7 +1736,9 @@ impl App {
     /// Rows at the top of the window the game picture stays out of: during
     /// a lesson, the strip that says what to show next.
     fn banner(&self, width: usize, height: usize) -> usize {
-        if self.lesson.is_some() && matches!(self.screen, Screen::Playing) {
+        if (self.lesson.is_some() || self.unsaved.reason.is_some())
+            && matches!(self.screen, Screen::Playing)
+        {
             ui::banner_height(width, height)
         } else {
             0
@@ -1668,6 +1823,19 @@ impl App {
         el.exit();
     }
 
+    /// The window was asked to close. With a game running whose save
+    /// cannot be written, the first asking brings up the menu and the
+    /// reason; the second closes.
+    fn close(&mut self, el: &ActiveEventLoop) {
+        let playing = matches!(
+            self.screen,
+            Screen::Playing | Screen::Menu { .. } | Screen::Choosing { .. }
+        );
+        if !playing || self.may_leave(Item::Quit) {
+            self.quit(el);
+        }
+    }
+
     fn key(&mut self, code: KeyCode, pressed: bool, text: Option<&str>, el: &ActiveEventLoop) {
         match code {
             KeyCode::ControlLeft | KeyCode::ControlRight => self.ctrl = pressed,
@@ -1677,11 +1845,13 @@ impl App {
         // The way out of an account that starts in the game: it works on
         // every screen, so the account can always get its desktop back.
         if pressed && self.as_desktop && is_way_out(code, self.ctrl, self.shift) {
-            self.save();
+            if !self.may_leave(Item::SignOut) {
+                return;
+            }
             match account::restore() {
                 Ok(()) => {
                     self.as_desktop = false;
-                    self.choose(Item::SignOut, el);
+                    self.act(Item::SignOut, el);
                 }
                 Err(e) => self.note = Some(format!("Could not change the setting: {e}")),
             }
@@ -2005,24 +2175,9 @@ impl App {
                 };
                 if self.games.is_empty() {
                     c.text_centred(mid - 4 * line, scale * 3, ui::YELLOW, "OMNIBOY");
-                    c.text_centred(
-                        mid,
-                        scale,
-                        ui::CREAM,
-                        "Drop your game file onto this window",
-                    );
-                    c.text_centred(
-                        mid + line,
-                        scale,
-                        ui::SHADE,
-                        "or put it in the games folder beside Omniboy",
-                    );
-                    c.text_centred(
-                        mid + 2 * line,
-                        scale,
-                        ui::SHADE,
-                        "Use a game you dumped from your own cartridge",
-                    );
+                    c.text_centred(mid, scale, ui::CREAM, NO_GAMES[0]);
+                    c.text_centred(mid + line, scale, ui::SHADE, NO_GAMES[1]);
+                    c.text_centred(mid + 2 * line, scale, ui::SHADE, NO_GAMES[2]);
                     c.text_centred(mid + 3 * line, scale, ui::SHADE, READER_HINT);
                     c.text_centred(mid + 5 * line, scale, ui::SHADE, leave);
                 } else {
@@ -2146,6 +2301,11 @@ impl App {
             c.rect(0, 0, c.width as i32, 3 * line, ui::INK);
             c.text_centred(line / 2, scale, ui::YELLOW, lines[0]);
             c.text_centred(3 * line / 2, scale, ui::YELLOW, lines[1]);
+        } else if let (Some(reason), Screen::Playing) = (&self.unsaved.reason, &self.screen) {
+            let max = (c.width as i32 / (8 * scale)).max(8) as usize;
+            c.rect(0, 0, c.width as i32, 3 * line, ui::INK);
+            c.text_centred(line / 2, scale, ui::YELLOW, SAVE_TROUBLE);
+            c.text_centred(3 * line / 2, scale, ui::YELLOW, &fit(reason, max - 2));
         }
         if let Some(note) = &self.note
             && matches!(self.screen, Screen::NeedGame | Screen::Menu { .. })
@@ -2290,7 +2450,7 @@ impl ApplicationHandler for App {
             return;
         }
         match event {
-            WindowEvent::CloseRequested => self.quit(el),
+            WindowEvent::CloseRequested => self.close(el),
             WindowEvent::DroppedFile(path) => self.dropped(&path, el),
             WindowEvent::Focused(true) => {
                 self.focused = true;
@@ -2496,6 +2656,7 @@ fn run() -> Result<()> {
         pick: 0,
         note: None,
         config_note,
+        unsaved: Unsaved::default(),
         keys: 0,
         key_cross: 0,
         pad_keys: 0,
@@ -2645,6 +2806,98 @@ mod tests {
         assert_eq!(lines.len(), 2, "{list}");
         assert!(lines[0].starts_with("a_libretro.dll: could not be loaded ("));
         assert!(lines[1].starts_with("b_libretro.so: could not be loaded ("));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_start_screens_words_fit_the_small_window() {
+        // 640 pixels of window, letters 16 wide.
+        for words in NO_GAMES.iter().chain([&SAVE_TROUBLE, &READER_HINT]) {
+            assert!(words.len() <= 40, "{words}");
+        }
+    }
+
+    #[test]
+    fn a_save_that_cannot_be_written_is_said_until_one_can() {
+        let full = || std::io::Error::other("No space left on device (os error 28)");
+        let asked = std::cell::Cell::new(0);
+        let refuses = || {
+            asked.set(asked.get() + 1);
+            Err(full())
+        };
+        let takes = || {
+            asked.set(asked.get() + 1);
+            Ok(())
+        };
+        let mut unsaved = Unsaved::default();
+        // All is well: nothing is said, and the folder is left alone.
+        assert!(unsaved.after(Ok(true), refuses));
+        assert!(unsaved.after(Ok(false), refuses));
+        assert_eq!((unsaved.reason.as_deref(), asked.get()), (None, 0));
+        // A save is refused: the game holds progress that is not on the
+        // drive, and the reason is kept for the player in few words.
+        assert!(!unsaved.after(Err(full()), takes));
+        assert_eq!(unsaved.reason.as_deref(), Some("No space left on device"));
+        // Nothing new to write does not make it well: the folder is asked,
+        // and the warning stays for as long as it refuses.
+        assert!(unsaved.after(Ok(false), refuses));
+        assert_eq!((unsaved.reason.is_some(), asked.get()), (true, 1));
+        assert!(unsaved.after(Ok(false), takes));
+        assert_eq!((unsaved.reason.is_some(), asked.get()), (false, 2));
+        // So does a save that goes through.
+        assert!(!unsaved.after(Err(full()), takes));
+        assert!(unsaved.after(Ok(true), refuses));
+        assert_eq!((unsaved.reason.is_some(), asked.get()), (false, 2));
+
+        // A game whose folder takes no file is warned about as it starts.
+        assert!(Unsaved::at_start(Ok(())).reason.is_none());
+        let warned =
+            Unsaved::at_start(Err(std::io::Error::other("Access is denied. (os error 5)")));
+        assert_eq!(warned.reason.as_deref(), Some("Access is denied"));
+    }
+
+    #[test]
+    fn leaving_a_game_that_is_not_saved_is_held_back_once() {
+        let mut unsaved = Unsaved::default();
+        // Saved: every way out is open.
+        assert!(unsaved.leave(true, Item::Quit).is_ok());
+        // Not saved: the first try is answered with the reason, in words
+        // that fit the three lines a note may take in the smallest window.
+        unsaved.after(
+            Err(std::io::Error::other(
+                "There is not enough space on the disk. (os error 112)",
+            )),
+            || Ok(()),
+        );
+        let words = unsaved.leave(false, Item::Quit).unwrap_err();
+        assert_eq!(
+            words,
+            "Not saved: There is not enough space on the disk. Choose it again to leave \
+             without saving."
+        );
+        assert!(
+            wrap(&words, 38, 3)
+                .iter()
+                .all(|line| !line.ends_with("...")),
+            "{words}"
+        );
+        // Another way out is a first try of its own.
+        assert!(unsaved.leave(false, Item::ChangeGame).is_err());
+        // The same one again goes through, and that is used up.
+        assert!(unsaved.leave(false, Item::ChangeGame).is_ok());
+        assert!(unsaved.leave(false, Item::ChangeGame).is_err());
+    }
+
+    #[test]
+    fn the_saves_folder_is_asked_whether_it_takes_a_file() {
+        let dir = std::env::temp_dir().join(format!("omniboy-keep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // No such folder: it does not.
+        assert!(can_keep_saves(&dir).is_err());
+        // A folder takes one, and nothing is left behind in it.
+        std::fs::create_dir_all(&dir).unwrap();
+        can_keep_saves(&dir).unwrap();
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
         std::fs::remove_dir_all(&dir).ok();
     }
 

@@ -171,6 +171,12 @@ copies it in on first start and never changes your original. That is a
 `.sav` file of the game's name; for a dual-screen game a `.dsv` file, the
 kind the DeSmuME emulator writes, is taken as well.
 
+If a save cannot be written (a full drive, a folder Omniboy may not
+write in), Omniboy says so above the game, with the reason, from the
+start of the game and for as long as it lasts. Leaving such a game is
+held back once: the menu says that it is not saved, and choosing the same
+thing again leaves without saving.
+
 One Omniboy at a time plays from a folder. Two would write over each
 other's saves: the one waiting behind your desktop, say, and a second one
 started because the first seemed gone. A second one says so and starts no
