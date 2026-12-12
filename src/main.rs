@@ -552,6 +552,30 @@ fn claim(data: &Path) -> Claim {
     }
 }
 
+/// The OpenGL version the core for the 3D handheld needs before it draws
+/// with the graphics card.
+const GL_FOR_3D: (u32, u32) = (4, 3);
+
+/// Why the core for the 3D handheld draws by itself although a graphics
+/// card was on offer: the card, in its driver's own words, and the
+/// OpenGL version it came with.
+fn why_not_the_card(card: &str, version: (u32, u32)) -> String {
+    let card = if card.is_empty() {
+        "the graphics driver"
+    } else {
+        card
+    };
+    let (major, minor) = version;
+    if version < GL_FOR_3D {
+        format!(
+            "{card} offers OpenGL {major}.{minor}, and the core needs {}.{}",
+            GL_FOR_3D.0, GL_FOR_3D.1
+        )
+    } else {
+        format!("the core did not take {card} (OpenGL {major}.{minor})")
+    }
+}
+
 /// Whether a save can be written in `saves`, found out by writing a small
 /// file there and taking it away again. A game of a core that keeps its
 /// own saves never passes one through Omniboy's hands, so this is the only
@@ -758,6 +782,7 @@ impl Session {
         };
         let lent = gl.is_some();
         let card = gl.as_ref().map(|g| g.name()).unwrap_or_default();
+        let card_version = gl.as_ref().map(|g| g.version());
         // Before the core starts: the dual-screen core looks for its save
         // while it loads the game.
         let save_path = bring_save(game, &places.data.join("saves"), dual)
@@ -785,7 +810,14 @@ impl Session {
         if core.uses_gl() {
             report!("the core draws with the graphics card {card}");
         } else if three_d {
-            report!("the core draws without the graphics card, which is slow");
+            report!(
+                "the core draws without the graphics card, which is slow{}",
+                match card_version {
+                    Some(version) => format!(": {}", why_not_the_card(&card, version)),
+                    // Why none was to be had has just been said.
+                    None => String::new(),
+                }
+            );
         }
         if dual {
             // This core publishes no memory map. The game sees its main
@@ -2888,6 +2920,26 @@ mod tests {
         assert!(lines[0].starts_with("a_libretro.dll: could not be loaded ("));
         assert!(lines[1].starts_with("b_libretro.so: could not be loaded ("));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn why_a_3d_game_is_drawn_by_the_processor_is_said_plainly() {
+        assert_eq!(
+            why_not_the_card("GDI Generic", (1, 1)),
+            "GDI Generic offers OpenGL 1.1, and the core needs 4.3"
+        );
+        assert_eq!(
+            why_not_the_card("Apple M2", (4, 1)),
+            "Apple M2 offers OpenGL 4.1, and the core needs 4.3"
+        );
+        assert_eq!(
+            why_not_the_card("", (3, 3)),
+            "the graphics driver offers OpenGL 3.3, and the core needs 4.3"
+        );
+        assert_eq!(
+            why_not_the_card("NVIDIA GeForce RTX 3060", (4, 6)),
+            "the core did not take NVIDIA GeForce RTX 3060 (OpenGL 4.6)"
+        );
     }
 
     #[test]

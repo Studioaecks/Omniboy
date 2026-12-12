@@ -9,7 +9,7 @@
 //! A trial keeps its own data folder, so it never reads or changes the
 //! player's saves.
 
-use super::{Places, Session, gl, list_games};
+use super::{GL_FOR_3D, Places, Session, gl, list_games, why_not_the_card};
 use omniboy::library::Platform;
 use omniboy::retro;
 use std::collections::HashSet;
@@ -45,7 +45,7 @@ pub struct Outcome {
 }
 
 /// Lends an OpenGL context, or says why it cannot.
-type Lender<'a> = dyn FnMut() -> Option<Box<dyn retro::GlHost>> + 'a;
+type Lender<'a> = dyn FnMut() -> Result<Box<dyn retro::GlHost>, String> + 'a;
 
 impl Trial {
     /// The game files to try: each file given, and every game file in each
@@ -75,8 +75,8 @@ impl Trial {
             fn resumed(&mut self, el: &ActiveEventLoop) {
                 if self.outcome.is_none() {
                     let mut lend = || match gl::Lent::new(el) {
-                        Ok(lent) => Some(Box::new(lent) as Box<dyn retro::GlHost>),
-                        Err(_) => None,
+                        Ok(lent) => Ok(Box::new(lent) as Box<dyn retro::GlHost>),
+                        Err(e) => Err(format!("{e:#}")),
                     };
                     self.outcome = Some(self.trial.try_all(self.games, &mut lend));
                 }
@@ -94,9 +94,11 @@ impl Trial {
         }
         // With no screen to open an event loop on, the games are tried
         // without a graphics card.
-        runner
-            .outcome
-            .unwrap_or_else(|| self.try_all(&games, &mut || None))
+        runner.outcome.unwrap_or_else(|| {
+            self.try_all(&games, &mut || {
+                Err("there is no screen to ask for a graphics card on".into())
+            })
+        })
     }
 
     fn try_all(&self, games: &[PathBuf], lend: &mut Lender) -> Outcome {
@@ -139,11 +141,17 @@ impl Trial {
         let mut lines = Vec::new();
         let mut gl_version = None;
         let mut gl_name = String::new();
-        let mut lend_and_note = || {
-            let lent = lend();
-            gl_version = lent.as_ref().map(|g| g.version());
-            gl_name = lent.as_ref().map(|g| g.name()).unwrap_or_default();
-            lent
+        let mut gl_problem = None;
+        let mut lend_and_note = || match lend() {
+            Ok(lent) => {
+                gl_version = Some(lent.version());
+                gl_name = lent.name();
+                Some(lent)
+            }
+            Err(problem) => {
+                gl_problem = Some(problem);
+                None
+            }
         };
         let begun = Instant::now();
         let started = Session::start(game, &self.places, self.core.as_deref(), &mut lend_and_note);
@@ -190,9 +198,21 @@ impl Trial {
                     format!("with the graphics card ({gl_name}, OpenGL {major}.{minor})")
                 }
                 (true, None) => "with the graphics card".into(),
-                (false, _) => "by the processor alone".into(),
+                // A game of the 3D handheld would rather have had one.
+                (false, Some(version)) => format!(
+                    "by the processor alone: {}",
+                    why_not_the_card(&gl_name, version)
+                ),
+                (false, None) => match &gl_problem {
+                    Some(problem) => format!(
+                        "by the processor alone: no graphics card could be asked ({problem})"
+                    ),
+                    None => "by the processor alone".into(),
+                },
             },
         ));
+        let no_card = !session.core.uses_gl() && (gl_problem.is_some() || gl_version.is_some());
+        let too_old = gl_version.is_some_and(|version| version < GL_FOR_3D);
 
         // Run it, looking at the picture now and then.
         let mut looks = HashSet::new();
@@ -281,7 +301,7 @@ impl Trial {
                     .into(),
             ));
         }
-        if session.core.uses_gl() && stands_in_for_a_card(&gl_name) {
+        if stands_in_for_a_card(&gl_name) {
             lines.push((
                 "advice",
                 format!(
@@ -289,6 +309,15 @@ impl Trial {
                      card: install the graphics card's own driver and games of the 3D handheld \
                      will run faster"
                 ),
+            ));
+        } else if cfg!(windows) && no_card && (gl_problem.is_some() || too_old) {
+            // On Windows a card whose own driver is missing is the usual
+            // reason for no OpenGL, or for a very old one.
+            lines.push((
+                "advice",
+                "installing the graphics card's own driver (from Intel, AMD or NVIDIA) usually \
+                 brings a newer OpenGL, and games of the 3D handheld then run faster"
+                    .into(),
             ));
         }
         (lines, !blank)
@@ -402,7 +431,7 @@ mod tests {
         };
         // A folder is tried game file by game file.
         assert_eq!(trial.games(), [dir.join("games/letter.gb")]);
-        let outcome = trial.try_all(&trial.games(), &mut || None);
+        let outcome = trial.try_all(&trial.games(), &mut || Err("no screen".into()));
         assert_eq!((outcome.tried, outcome.failed), (1, 1));
         assert!(
             outcome.report.contains("== letter.gb =="),
