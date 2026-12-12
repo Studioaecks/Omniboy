@@ -79,6 +79,19 @@ Two rules hold for every version:
 - [x] `omniboy --try`: start a game or a folder of games with nobody at
       the controls and report whether each one started, how fast it ran
       and whether picture and sound came out.
+- [x] Omniboy says what stopped it: started from inside its zip, a folder
+      it may not write in, a fault of its own. On Windows that is a box
+      where it used to do nothing (not yet seen on a Windows screen).
+- [x] A save that cannot be written is told to the player, above the game
+      and before the game is left.
+- [x] Sound follows the system when it changes where sound goes
+      (headphones in or out), which used to leave the game silent on
+      Windows (not yet tried with a real change of device).
+- [x] Games and folders named in any language and alphabet (tried on the
+      Windows build machine with all three packaged cores).
+- [x] `omniboy GAME --frames N` plays a game by itself in the window and
+      closes: the build machines use it to run the whole program on
+      Windows and macOS.
 - The first public release, for Windows, Linux and macOS. Nothing is
   published before v1.0.
 
