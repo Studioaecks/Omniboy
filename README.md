@@ -135,7 +135,9 @@ compatible with.
    Advance games, the DeSmuME core (`desmume_libretro`) for dual-screen
    games, and the Azahar core (`azahar_libretro`) for games of the 3D
    handheld. That last one wants a graphics card with OpenGL 4.3; without
-   it the game is drawn by the processor alone, which is slow. If you
+   it the game is drawn by the processor alone, which is slow. macOS
+   offers no OpenGL newer than 4.1, so on a Mac these games are drawn the
+   slow way for now. If you
    build Omniboy yourself, get the cores from the libretro project or
    build them from their source. `omniboy --cores` lists the cores it
    finds with their versions.
