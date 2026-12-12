@@ -301,7 +301,9 @@ impl Trial {
                     .into(),
             ));
         }
-        if stands_in_for_a_card(&gl_name) {
+        // Not on a Mac: there no driver is to be had, and none would bring
+        // the OpenGL this core needs.
+        if stands_in_for_a_card(&gl_name) && !cfg!(target_os = "macos") {
             lines.push((
                 "advice",
                 format!(

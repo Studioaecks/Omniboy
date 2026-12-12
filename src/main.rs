@@ -566,7 +566,12 @@ fn why_not_the_card(card: &str, version: (u32, u32)) -> String {
         card
     };
     let (major, minor) = version;
-    if version < GL_FOR_3D {
+    if major == 0 {
+        format!(
+            "{card} did not say which OpenGL it offers, and the core needs {}.{}",
+            GL_FOR_3D.0, GL_FOR_3D.1
+        )
+    } else if version < GL_FOR_3D {
         format!(
             "{card} offers OpenGL {major}.{minor}, and the core needs {}.{}",
             GL_FOR_3D.0, GL_FOR_3D.1
@@ -2931,6 +2936,10 @@ mod tests {
         assert_eq!(
             why_not_the_card("Apple M2", (4, 1)),
             "Apple M2 offers OpenGL 4.1, and the core needs 4.3"
+        );
+        assert_eq!(
+            why_not_the_card("GDI Generic", (0, 0)),
+            "GDI Generic did not say which OpenGL it offers, and the core needs 4.3"
         );
         assert_eq!(
             why_not_the_card("", (3, 3)),
