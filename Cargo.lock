@@ -1400,6 +1400,7 @@ dependencies = [
  "glow",
  "glutin",
  "glutin-winit",
+ "libc",
  "libloading 0.9.1",
  "serde",
  "serial2",

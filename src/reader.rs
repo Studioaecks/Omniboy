@@ -726,20 +726,15 @@ impl Operator {
             Ok(settings)
         })
         .map_err(|e| Problem::Shut(format!("{}: {e}", path.display())))?;
-        Ok(Operator::on(port, path))
-    }
-
-    /// Speaks to a reader through a port that is open already.
-    pub fn on(port: serial2::SerialPort, path: &Path) -> Operator {
         // The lines a program raises to say it is listening.
         let _ = port.set_dtr(true);
         let _ = port.set_rts(true);
         let _ = port.discard_buffers();
-        Operator {
+        Ok(Operator {
             port,
             path: path.to_path_buf(),
             wait: Duration::ZERO,
-        }
+        })
     }
 
     /// Finds the reader and opens it. `named` is the port to use when the

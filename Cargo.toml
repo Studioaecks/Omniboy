@@ -39,8 +39,8 @@ x11rb = "0.13.2"
 serial2 = "0.2.40"
 
 # The tests stand a pretend reader on one end of a pair of connected ports.
-[target.'cfg(unix)'.dev-dependencies]
-serial2 = { version = "0.2.40", features = ["unix"] }
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+libc = "0.2"
 
 [[example]]
 name = "pretend_reader"
