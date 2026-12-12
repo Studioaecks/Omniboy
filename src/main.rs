@@ -599,6 +599,7 @@ impl Session {
             None
         };
         let lent = gl.is_some();
+        let card = gl.as_ref().map(|g| g.name()).unwrap_or_default();
         // Before the core starts: the dual-screen core looks for its save
         // while it loads the game.
         let save_path = bring_save(game, &places.data.join("saves"), dual)
@@ -624,7 +625,7 @@ impl Session {
             other => other?,
         };
         if core.uses_gl() {
-            report!("the core draws with the graphics card");
+            report!("the core draws with the graphics card {card}");
         } else if three_d {
             report!("the core draws without the graphics card, which is slow");
         }

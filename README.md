@@ -206,9 +206,12 @@ buttons when the naming screen closes.
 
 `omniboy --try` starts a game without you playing it, lets it run for ten
 seconds of game time, and reports what happened: which system and core,
-whether the graphics card draws it, how fast it ran compared with full
-speed, and whether a picture and sound came out. Give it one game file or
-a folder of them (the folders right inside it are looked into as well):
+whether the graphics card draws it and what the card's driver calls
+itself, how fast it ran compared with full speed, and whether a picture
+and sound came out. If the driver turns out to be a program that draws
+with the processor in a graphics card's place, the report says so, since
+that makes games of the 3D handheld slow. Give it one game file or a
+folder of them (the folders right inside it are looked into as well):
 
 ```
 omniboy --try games

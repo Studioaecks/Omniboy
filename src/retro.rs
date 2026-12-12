@@ -181,6 +181,11 @@ pub trait GlHost {
     fn proc_address(&self, name: &CStr) -> *const c_void;
     /// The OpenGL version of the context, as (major, minor).
     fn version(&self) -> (u32, u32);
+    /// What draws: the graphics card's name as its driver gives it, or
+    /// nothing when the driver does not say.
+    fn name(&self) -> String {
+        String::new()
+    }
     /// How many times finer than its own small picture a core may draw,
     /// if it can: the screen has room for that many of its pixels each
     /// way.

@@ -135,9 +135,11 @@ impl Trial {
     fn try_one(&self, game: &Path, lend: &mut Lender) -> (Vec<(&'static str, String)>, bool) {
         let mut lines = Vec::new();
         let mut gl_version = None;
+        let mut gl_name = String::new();
         let mut lend_and_note = || {
             let lent = lend();
             gl_version = lent.as_ref().map(|g| g.version());
+            gl_name = lent.as_ref().map(|g| g.name()).unwrap_or_default();
             lent
         };
         let begun = Instant::now();
@@ -178,8 +180,11 @@ impl Trial {
         lines.push((
             "drawing",
             match (session.core.uses_gl(), gl_version) {
-                (true, Some((major, minor))) => {
+                (true, Some((major, minor))) if gl_name.is_empty() => {
                     format!("with the graphics card (OpenGL {major}.{minor})")
+                }
+                (true, Some((major, minor))) => {
+                    format!("with the graphics card ({gl_name}, OpenGL {major}.{minor})")
                 }
                 (true, None) => "with the graphics card".into(),
                 (false, _) => "by the processor alone".into(),
@@ -273,8 +278,37 @@ impl Trial {
                     .into(),
             ));
         }
+        if session.core.uses_gl() && stands_in_for_a_card(&gl_name) {
+            lines.push((
+                "advice",
+                format!(
+                    "\"{gl_name}\" is a program that draws with the processor, not a graphics \
+                     card: install the graphics card's own driver and games of the 3D handheld \
+                     will run faster"
+                ),
+            ));
+        }
         (lines, !blank)
     }
+}
+
+/// Whether the name a driver gives for what draws is that of a program
+/// drawing with the processor in a graphics card's place: Mesa's llvmpipe
+/// and softpipe, the drivers Windows and macOS keep for a card they do not
+/// know, and SwiftShader.
+fn stands_in_for_a_card(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    [
+        "llvmpipe",
+        "softpipe",
+        "swiftshader",
+        "gdi generic",
+        "microsoft basic render",
+        "software rasterizer",
+        "software renderer",
+    ]
+    .iter()
+    .any(|stand_in| name.contains(stand_in))
 }
 
 /// A number that changes when the picture does.
@@ -287,6 +321,30 @@ fn fingerprint(frame: &[u32]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_in_a_graphics_cards_place_is_known_by_its_name() {
+        for stand_in in [
+            "llvmpipe (LLVM 20.1.2, 256 bits)",
+            "softpipe",
+            "GDI Generic",
+            "Microsoft Basic Render Driver",
+            "Google SwiftShader",
+            "Apple Software Renderer",
+        ] {
+            assert!(stands_in_for_a_card(stand_in), "{stand_in}");
+        }
+        for card in [
+            "",
+            "NVIDIA GeForce RTX 3060/PCIe/SSE2",
+            "AMD Radeon RX 6600 (radeonsi, navi23, LLVM 17.0.6, DRM 3.57)",
+            "Intel(R) UHD Graphics 620",
+            "Mesa Intel(R) Xe Graphics (TGL GT2)",
+            "Apple M2",
+        ] {
+            assert!(!stands_in_for_a_card(card), "{card}");
+        }
+    }
 
     #[test]
     fn a_fingerprint_follows_the_picture() {
