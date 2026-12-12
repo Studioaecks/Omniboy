@@ -18,6 +18,13 @@ fn the_program_file_carries_omniboys_icon() {
         .windows(small.len())
         .any(|part| part[..8] == small[..8] && part == small);
     assert!(found, "the icon is not in the program file");
+    // With the icon travels the manifest that makes Windows read the file
+    // names cores are handed as UTF-8.
+    let manifest = omniboy::icon::MANIFEST.as_bytes();
+    assert!(
+        program.windows(manifest.len()).any(|part| part == manifest),
+        "the manifest is not in the program file"
+    );
 }
 
 /// Everywhere, the icon the window shows is a square the system accepts:
@@ -108,5 +115,44 @@ fn a_folder_omniboy_cannot_keep_saves_in_is_said() {
     let name = dir.file_name().unwrap().to_string_lossy().into_owned();
     assert!(said.contains(&name), "{said}");
     assert!(said.contains("Move the whole Omniboy folder"), "{said}");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// On Windows the built program asks for the file names that cores hand
+/// the system to be read as UTF-8, and says in its trial report whether
+/// that took. What this test program itself is given, having asked for
+/// nothing, is written to the build log beside it: where the two differ,
+/// the asking is what made the difference.
+#[test]
+#[cfg(all(windows, target_env = "msvc"))]
+fn the_program_has_windows_read_file_names_as_unicode() {
+    use std::io::Write;
+    unsafe extern "system" {
+        fn GetACP() -> u32;
+    }
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = scratch("names");
+    let program = program_in(&dir);
+    std::fs::create_dir_all(dir.join("cores")).unwrap();
+    std::fs::create_dir_all(dir.join("games")).unwrap();
+    let out = std::process::Command::new(&program)
+        .arg("--try")
+        .arg(dir.join("games"))
+        .output()
+        .unwrap();
+    let report = String::from_utf8_lossy(&out.stdout);
+    let own = unsafe { GetACP() };
+    // Straight to the log: what a test prints the usual way is kept back
+    // unless the test fails.
+    let _ = writeln!(
+        std::io::stderr(),
+        "code page of a program that asks for nothing: {own}; the report of the built \
+         program begins: {:?}",
+        report.lines().take(2).collect::<Vec<_>>()
+    );
+    assert!(
+        report.contains("File names reach the cores as Unicode (UTF-8)."),
+        "{report}"
+    );
     std::fs::remove_dir_all(&dir).ok();
 }

@@ -101,6 +101,9 @@ impl Trial {
 
     fn try_all(&self, games: &[PathBuf], lend: &mut Lender) -> Outcome {
         let mut report = format!("Omniboy {} trying games\n", env!("CARGO_PKG_VERSION"));
+        if let Some(names) = names_note() {
+            report.push_str(&format!("{names}\n"));
+        }
         let mut failed = 0;
         for game in games {
             let (lines, ok) = self.try_one(game, lend);
@@ -290,6 +293,32 @@ impl Trial {
         }
         (lines, !blank)
     }
+}
+
+/// On Windows: how the system reads the file names that cores hand it.
+/// Omniboy gives cores names in UTF-8. A core that opens its own files
+/// the old way has them read in the system's "code page", which Omniboy
+/// asks to be UTF-8; an older Windows does not listen, and then a game or
+/// folder with letters outside the system's own alphabet may not be
+/// found.
+#[cfg(windows)]
+fn names_note() -> Option<String> {
+    const UTF_8: u32 = 65001;
+    let page = unsafe { windows_sys::Win32::Globalization::GetACP() };
+    Some(if page == UTF_8 {
+        "File names reach the cores as Unicode (UTF-8).".into()
+    } else {
+        format!(
+            "This Windows reads the file names cores hand it in code page {page}, not as \
+             Unicode: a game or folder named with letters outside it may not be found."
+        )
+    })
+}
+
+/// Elsewhere file names are UTF-8 to begin with.
+#[cfg(not(windows))]
+fn names_note() -> Option<String> {
+    None
 }
 
 /// Whether the name a driver gives for what draws is that of a program

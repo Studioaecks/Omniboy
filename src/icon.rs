@@ -174,10 +174,33 @@ pub fn ico() -> Vec<u8> {
     out
 }
 
-/// The icon as a compiled Windows resource file, the kind the linker puts
-/// into a program file: each size as an icon resource numbered from 1, and
-/// a group resource, number 1, that lists them. Windows shows a program's
-/// first icon group in its file lists.
+/// What the program file tells Windows about the program, in the form
+/// Windows asks for (a "manifest"). It says one thing: file names handed
+/// to the old kind of system call are in UTF-8.
+///
+/// Omniboy itself speaks to Windows in Unicode. Some emulator cores do
+/// not: they open a game, or their save, with the C library's `fopen`,
+/// which on Windows reads the name letter by letter in the system's own
+/// alphabet. A game called "Pokémon" or a player called José was then
+/// not found. Cores are handed names in UTF-8, as on every other system,
+/// and with this said Windows (10 from 2019 on, and 11) reads them so.
+pub const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
+  <assemblyIdentity type="win32" name="Omniboy" version="1.0.0.0"/>
+  <application>
+    <windowsSettings>
+      <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
+    </windowsSettings>
+  </application>
+</assembly>
+"#;
+
+/// The icon and the manifest as a compiled Windows resource file, the
+/// kind the linker puts into a program file: each size of the icon as an
+/// icon resource numbered from 1, a group resource, number 1, that lists
+/// them, and the manifest as number 1 of its kind. Windows shows a
+/// program's first icon group in its file lists, and reads manifest
+/// number 1 when it starts the program.
 pub fn res() -> Vec<u8> {
     /// One resource: a header naming its kind and number, then the data,
     /// each padded to a multiple of four bytes.
@@ -201,6 +224,7 @@ pub fn res() -> Vec<u8> {
     }
     const ICON: u16 = 3;
     const GROUP: u16 = 14;
+    const MANIFEST_KIND: u16 = 24;
 
     let mut out = Vec::new();
     // Every resource file of this kind begins with an empty resource.
@@ -219,6 +243,7 @@ pub fn res() -> Vec<u8> {
         group.extend_from_slice(&number.to_le_bytes());
     }
     resource(&mut out, GROUP, 1, 0x1030, &group);
+    resource(&mut out, MANIFEST_KIND, 1, 0x0030, MANIFEST.as_bytes());
     out
 }
 
@@ -296,7 +321,15 @@ mod tests {
         }
         assert_eq!(at, file.len());
         let kinds: Vec<(u16, u16)> = found.iter().map(|f| (f.0, f.1)).collect();
-        assert_eq!(kinds, [(0, 0), (3, 1), (3, 2), (3, 3), (3, 4), (14, 1)]);
+        assert_eq!(
+            kinds,
+            [(0, 0), (3, 1), (3, 2), (3, 3), (3, 4), (14, 1), (24, 1)]
+        );
         assert_eq!(found[5].2, 6 + 14 * 4, "a group of four");
+        assert_eq!(found[6].2, MANIFEST.len());
+        assert!(
+            file.windows(MANIFEST.len())
+                .any(|part| part == MANIFEST.as_bytes())
+        );
     }
 }
