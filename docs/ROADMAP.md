@@ -22,7 +22,7 @@ Two rules hold for every version:
 - [x] First run on Windows: the bedroom PC loop works.
 - [x] Keyboard layout that leaves the letters free, WASD, mouse control.
 - [x] Type names on the real keyboard.
-- [x] Controller support (not yet tried with a real controller).
+- [x] Controller support.
 - [x] Red and Blue profiles.
 - [x] Windows: one account can sign in to the game in place of a desktop,
       with a way back.
@@ -31,22 +31,20 @@ Two rules hold for every version:
 
 ## v1.0: the game is the way in
 
-- [x] Gold, Silver and Crystal profiles (not yet run with a real game).
-- [x] Type names on the real keyboard in Gold, Silver and Crystal (not yet
-      run with a real game).
+- [x] Gold, Silver and Crystal profiles.
+- [x] Type names on the real keyboard in Gold, Silver and Crystal.
 - [x] Release workflow: a version tag publishes packages for three systems.
 - [x] The clock of Gold, Silver and Crystal keeps running between sessions.
 - [x] A game list on the start screen, fed by a `games` folder, and
       "Change game" in the menu. Nothing has to be dragged in, which matters
       when the game is the desktop.
 - [x] `--restore-desktop` to undo "Start in the game" from outside.
-- [x] Ruby, Sapphire, Emerald, FireRed and LeafGreen profiles (not yet run
-      with a real game).
+- [x] Ruby, Sapphire, Emerald, FireRed and LeafGreen profiles (FireRed run
+      with a real game, the others not yet).
 - Typing names in the Advance games: set aside. The games' own letter grid
   works well with the keys, so this waits until someone asks for it.
 - [x] "Teach the PC": the player shows Omniboy the bedroom PC in a game,
-      language or revision it has no profile for, and Omniboy learns it (not
-      yet tried with a real game).
+      language or revision it has no profile for, and Omniboy learns it.
 - [x] Teach the PC also learns what the screen looks like while the PC is
       on, so a game whose memory cannot be seen, or moves about, is still
       recognised (tried with test programs on three cores, not with a real
@@ -55,10 +53,14 @@ Two rules hold for every version:
   need a real dump of each to check against.
 - [x] Windows: a guided setup that creates a dedicated Omniboy account whose
       "desktop" is the game, with a way out on Ctrl+Shift+Delete and a
-      one-step removal (the scripts run in CI; not yet tried by a person).
+      one-step removal.
 - [x] Linux: Omniboy as its own login session, with an installer and
       uninstaller of one file (not yet tried behind a real login screen).
 - Reading a cartridge directly through a USB cartridge reader.
+- [x] Release packages that carry what a public release must: the licence
+      texts of the emulator cores and where their source code is, the exact
+      version of each core, and the licences of the Rust packages Omniboy
+      is built from.
 - The first public release, for Windows, Linux and macOS. Nothing is
   published before v1.0.
 

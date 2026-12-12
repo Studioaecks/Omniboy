@@ -105,27 +105,33 @@ jobs:
           curl -fsSL "https://buildbot.libretro.com/nightly/$url" -o 3ds-core.zip
           unzip -o 3ds-core.zip -d package/cores
 
+      # What is in the cores folder, under which licences, and exactly which
+      # versions: the cores say that themselves when Omniboy asks them.
       - name: Note where the cores come from
         shell: bash
         run: |
-          cat > package/cores/ABOUT-THE-CORE.txt <<'EOF'
-          The files in this folder are emulator cores built by the libretro
-          project. Each is a separate work from Omniboy with its own licence.
+          cp packaging/ABOUT-THE-CORES.txt package/cores/ABOUT-THE-CORE.txt
+          cp packaging/licences/GPL-2.0.txt packaging/licences/MPL-2.0.txt package/cores/
+          {
+            echo
+            echo "The cores in this package:"
+            ./package/omniboy${{ runner.os == 'Windows' && '.exe' || '' }} --cores | sed 's/^/  /'
+          } >> package/cores/ABOUT-THE-CORE.txt
+          cat package/cores/ABOUT-THE-CORE.txt
+          test ! -e package/omniboy-data || { echo "asking for the cores left files behind"; exit 1; }
 
-          mgba_libretro: the mGBA core, Mozilla Public License 2.0.
-            Source code: https://github.com/mgba-emu/mgba
-            Licence:     https://www.mozilla.org/MPL/2.0/
+      # The licences of the Rust packages built into the program.
+      - name: List the licences of what Omniboy is built from
+        shell: bash
+        run: |
+          python="$(command -v python3 || command -v python)"
+          "$python" packaging/third-party-licences.py package/THIRD-PARTY-LICENCES.txt
 
-          desmume_libretro: the DeSmuME core, GNU General Public License,
-          version 2 or later.
-            Source code: https://github.com/libretro/desmume
-            Licence:     https://www.gnu.org/licenses/old-licenses/gpl-2.0.html
-
-          azahar_libretro: the Azahar core, GNU General Public License,
-          version 2 or later.
-            Source code: https://github.com/azahar-emu/azahar
-            Licence:     https://www.gnu.org/licenses/old-licenses/gpl-2.0.html
-          EOF
+      - name: Add a games folder that says what it is for
+        shell: bash
+        run: |
+          mkdir -p package/games
+          cp packaging/games-folder.txt "package/games/PUT YOUR GAMES HERE.txt"
 
       # The cores that go into the package are loaded for real, on every
       # system, with the small programs the tests make themselves.
@@ -222,6 +228,15 @@ jobs:
             has "$zip" LICENSE-MIT
             has "$zip" LICENSE-APACHE
             has "$zip" cores/ABOUT-THE-CORE.txt
+            has "$zip" cores/GPL-2.0.txt
+            has "$zip" cores/MPL-2.0.txt
+            has "$zip" THIRD-PARTY-LICENCES.txt
+            has "$zip" "games/PUT YOUR GAMES HERE.txt"
+            # Each core that is in the zip names its own version.
+            for core in $(unzip -Z1 "$zip" | grep -E '^cores/[a-z0-9]+_libretro\.' | sed 's|^cores/||'); do
+              unzip -p "$zip" cores/ABOUT-THE-CORE.txt | grep -q "^  $core: ..*" \
+                || { echo "$zip does not say which version of $core it holds"; exit 1; }
+            done
           done
           has omniboy-Windows-*.zip omniboy.exe
           has omniboy-Windows-*.zip cores/mgba_libretro.dll
@@ -238,6 +253,9 @@ jobs:
           has omniboy-macOS-*.zip cores/mgba_libretro.dylib
           has omniboy-macOS-*.zip cores/azahar_libretro.dylib
           # Nothing that is not ours to give away.
+          if unzip -Z1 '*.zip' | grep -q 'omniboy-data/'; then
+            echo "a zip holds a data folder"; exit 1
+          fi
           if unzip -Z1 '*.zip' | grep -iE '\.(gb|gbc|sgb|gba|nds|3ds|cci|cxi|3dsx|sav|dsv|bin)$'; then
             echo "a zip holds a game, a save or a system file"; exit 1
           fi

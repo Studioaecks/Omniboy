@@ -11,10 +11,10 @@ Supported so far, in English:
 
 | Games | Bedroom PC | Typing names | Tried with a real game |
 | --- | --- | --- | --- |
-| Yellow | yes | yes | PC yes, typing not yet |
-| Red, Blue | yes | yes | not yet |
-| Gold, Silver, Crystal | yes | yes | not yet |
-| Ruby, Sapphire, Emerald, FireRed, LeafGreen | yes | no | not yet |
+| Yellow | yes | yes | yes |
+| Red, Blue | yes | yes | yes |
+| Gold, Silver, Crystal | yes | yes | yes |
+| Ruby, Sapphire, Emerald, FireRed, LeafGreen | yes | no | FireRed yes, the others not yet |
 
 Dual-screen games (`.nds` files: Diamond, Pearl, Platinum, HeartGold,
 SoulSilver, Black, White, Black 2, White 2 and any other) run too, with
@@ -43,9 +43,11 @@ test program, not with a real game. Two things to know:
 Any other Game Boy, Color or Advance game runs too, without the PC. More
 games follow by adding small profile files, see [profiles](profiles).
 
-> Status: milestone 1, early. The loop works end to end with a real
-> emulator core in automated tests, and the bedroom PC loop has been
-> confirmed on Windows with a real cartridge dump.
+> Status: on the way to the first release, v1.0. The bedroom PC loop,
+> typing names, the controller, Teach the PC and the account that starts
+> in the game have been tried on Windows with real cartridge dumps of the
+> Game Boy and Advance games. Dual-screen and 3D games are newer and have
+> only run test programs so far.
 
 ## Bring your own game
 
@@ -70,15 +72,28 @@ names are used only to say which cartridges Omniboy is compatible with.
 1. Get Omniboy and unpack it anywhere, including a USB drive. The first
    public release will be v1.0 on the [releases page](../../releases).
    Until then, packages come from the `omniboy-<system>` files attached to
-   the latest run of the build workflow under the Actions tab.
-2. Make sure the `cores` folder beside the program holds the mGBA core
-   (`mgba_libretro.dll` on Windows, `.so` on Linux, `.dylib` on macOS).
-   Release packages include it. If you build Omniboy yourself, get the core
-   from the libretro project or build it from the mGBA source. Dual-screen
-   games use the DeSmuME core (`desmume_libretro`) from the same folder,
-   and games for the 3D handheld the Azahar core (`azahar_libretro`). That
-   one wants a graphics card with OpenGL 4.3; without it the game is drawn
-   by the processor alone, which is slow.
+   the latest run of the build workflow under the Actions tab. The
+   packages are for Windows and Linux on 64-bit Intel or AMD processors,
+   and for macOS on Apple processors.
+
+   The program is not signed with a paid certificate. Windows may show
+   "Windows protected your PC" the first time: choose **More info**, then
+   **Run anyway**. macOS marks downloaded programs it cannot verify. If
+   it refuses to open Omniboy or one of the cores, take the mark off the
+   unpacked folder in Terminal with
+   `xattr -dr com.apple.quarantine path/to/the/omniboy/folder` (the macOS
+   package is built and tested automatically, but no person has tried it
+   on a Mac yet).
+2. The `cores` folder beside the program holds the emulator cores, and
+   release packages include them: the mGBA core (`mgba_libretro.dll` on
+   Windows, `.so` on Linux, `.dylib` on macOS) for Game Boy, Color and
+   Advance games, the DeSmuME core (`desmume_libretro`) for dual-screen
+   games, and the Azahar core (`azahar_libretro`) for games of the 3D
+   handheld. That last one wants a graphics card with OpenGL 4.3; without
+   it the game is drawn by the processor alone, which is slow. If you
+   build Omniboy yourself, get the cores from the libretro project or
+   build them from their source. `omniboy --cores` lists the cores it
+   finds with their versions.
 3. Put your game files in the `games` folder beside the program and start
    Omniboy. Pick a game from the list with the arrow keys and Enter. You
    can also drop a game file onto the window from anywhere. Omniboy starts
@@ -251,12 +266,15 @@ Linux needs the ALSA and udev development packages for sound and
 controllers (`libasound2-dev libudev-dev` on Debian and Ubuntu). To build
 without either: `cargo build --release --no-default-features`.
 
-One test runs a real emulator core. It builds its own tiny test game from a
-few bytes of original code, so no commercial game is needed. Point it at a
-core to run it:
+Some tests run real emulator cores. They build their own tiny test
+programs from a few bytes of original code, so no commercial game is
+needed. Point them at the cores to run them; without a core its tests pass
+without doing anything:
 
 ```
-OMNIBOY_TEST_CORE=/path/to/mgba_libretro.so cargo test
+OMNIBOY_TEST_CORE=/path/to/mgba_libretro.so \
+OMNIBOY_TEST_DS_CORE=/path/to/desmume_libretro.so \
+OMNIBOY_TEST_3DS_CORE=/path/to/azahar_libretro.so cargo test
 ```
 
 ## How it works
@@ -278,11 +296,29 @@ Where this is going: [docs/ROADMAP.md](docs/ROADMAP.md).
 The first public release is v1.0, so no tag is pushed before then.
 Pushing a tag that starts with `v` (for example `v1.0.0`) makes the build
 workflow publish a GitHub release with one zip for each of Windows, Linux
-and macOS, each holding Omniboy and the mGBA core.
+and macOS. Every build makes those zips and checks them, so the tag only
+adds the publishing. Each zip holds:
+
+- Omniboy, this guide and Omniboy's two licence files,
+- `THIRD-PARTY-LICENCES.txt`: the Rust packages built into the program,
+  with their licences, written by `packaging/third-party-licences.py`,
+- the `cores` folder: the emulator cores, the licence texts they are under,
+  and `ABOUT-THE-CORE.txt`, which names where each core's source code is
+  and the exact version in the package,
+- an empty `games` folder with a note on what goes in it,
+- the account setup for Windows, or the session installer for Linux.
+
+The version number comes from `Cargo.toml`. Set it there before tagging.
 
 ## Licence
 
 Omniboy's own code is licensed under either the [MIT licence](LICENSE-MIT)
-or the [Apache Licence 2.0](LICENSE-APACHE), at your choice. The mGBA core
-that release packages include is a separate work under the Mozilla Public
-Licence 2.0.
+or the [Apache Licence 2.0](LICENSE-APACHE), at your choice.
+
+The emulator cores that release packages include are separate programs
+by other authors, loaded when a game starts, each under its own licence:
+the mGBA core under the Mozilla Public Licence 2.0, the DeSmuME and Azahar
+cores under the GNU General Public Licence, version 2 or later. The
+packages carry those licence texts and say where each core's source code
+is. The Rust packages Omniboy is built from are under permissive licences
+(MIT, Apache 2.0, BSD and similar), listed in each package.

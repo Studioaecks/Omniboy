@@ -1,0 +1,14 @@
+Put your game files in this folder. Omniboy lists them on its start
+screen.
+
+Use games you copied from your own cartridges:
+
+  .gb  .gbc         Game Boy and Game Boy Color
+  .gba              Game Boy Advance
+  .nds              dual-screen games
+  .3ds  .cci  .cxi  games for the 3D dual-screen handheld, as decrypted
+                    copies
+
+A save file with the same name as a game and the ending .sav, put next to
+it here, is copied in the first time the game starts. Omniboy never
+changes your original.

@@ -1,0 +1,29 @@
+The files in this folder whose names end in "_libretro" are emulator
+cores, built by the libretro project from the source code of each
+emulator. Omniboy loads them when it starts a game. Each one is a
+separate program from Omniboy, with its own authors and its own licence,
+and you may copy and change each under the terms of that licence.
+
+mgba_libretro: the mGBA core. Game Boy, Game Boy Color and Game Boy
+Advance games.
+  Licence:     Mozilla Public License 2.0, in MPL-2.0.txt in this folder.
+  Source code: https://github.com/mgba-emu/mgba
+
+desmume_libretro: the DeSmuME core. Dual-screen games.
+  Licence:     GNU General Public License, version 2 or any later
+               version, in GPL-2.0.txt in this folder.
+  Source code: https://github.com/libretro/desmume
+
+azahar_libretro: the Azahar core. Games for the 3D dual-screen handheld.
+  Licence:     GNU General Public License, version 2 or any later
+               version, in GPL-2.0.txt in this folder.
+  Source code: https://github.com/azahar-emu/azahar
+
+The complete source code of each core is at the address given for it.
+The lines at the end of this file name the exact version of each core in
+this package, as the core itself reports it, which includes the revision
+of its source code it was built from.
+
+Omniboy itself is licensed separately, see LICENSE-MIT and
+LICENSE-APACHE beside the program. The open-source Rust packages built
+into Omniboy are listed with their licences in THIRD-PARTY-LICENCES.txt.

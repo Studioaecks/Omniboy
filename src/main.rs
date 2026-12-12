@@ -73,6 +73,9 @@ Usage: omniboy [GAME FILE] [OPTIONS]
                        linux folder of the package.
   --restore-desktop    Make this account sign in to its normal desktop
                        again, then exit. Undoes Start in the game.
+  --cores              List the emulator cores in the cores folder with
+                       their versions, then exit.
+  --version            Show the version of Omniboy, then exit.
   -h, --help           Show this text.
 
 In an account that starts in the game, Ctrl+Shift+Delete gives the
@@ -175,6 +178,14 @@ fn parse_args() -> Result<Option<Options>> {
                 println!("Done. Sign out and in again for the normal desktop.");
                 std::process::exit(0);
             }
+            Some("--cores") => {
+                print!("{}", core_list(&program_dir()?.join("cores")));
+                std::process::exit(0);
+            }
+            Some("--version") => {
+                println!("Omniboy {}", env!("CARGO_PKG_VERSION"));
+                std::process::exit(0);
+            }
             Some("--core") => o.core = Some(args.next().context("--core needs a path")?.into()),
             Some("--handoff") => {
                 let value = args.next().context("--handoff needs desktop or login")?;
@@ -190,6 +201,46 @@ fn parse_args() -> Result<Option<Options>> {
     Ok(Some(o))
 }
 
+/// The folder the program file is in.
+fn program_dir() -> Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    Ok(exe
+        .parent()
+        .context("the program has no folder")?
+        .to_path_buf())
+}
+
+/// One line for each emulator core in `folder`: its file name, and the
+/// name and version the core gives itself. A core that does not load is
+/// listed with the reason.
+fn core_list(folder: &Path) -> String {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|p| {
+            p.file_stem()
+                .is_some_and(|n| n.to_string_lossy().ends_with("_libretro"))
+                && p.extension()
+                    .is_some_and(|e| ["dll", "so", "dylib"].iter().any(|x| e == *x))
+        })
+        .collect();
+    files.sort();
+    let mut text = String::new();
+    for file in &files {
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        match retro::describe(file) {
+            Ok(what) => text.push_str(&format!("{name}: {}\n", what.trim())),
+            Err(e) => text.push_str(&format!("{name}: could not be loaded ({e})\n")),
+        }
+    }
+    if files.is_empty() {
+        text.push_str(&format!("no emulator cores in {}\n", folder.display()));
+    }
+    text
+}
+
 /// Omniboy keeps everything it writes in one folder beside the program, so
 /// the whole thing can live on a USB drive.
 struct Places {
@@ -201,11 +252,7 @@ struct Places {
 
 impl Places {
     fn find() -> Result<Places> {
-        let exe = std::env::current_exe()?;
-        let program_dir = exe
-            .parent()
-            .context("the program has no folder")?
-            .to_path_buf();
+        let program_dir = program_dir()?;
         let data = program_dir.join("omniboy-data");
         std::fs::create_dir_all(data.join("saves"))
             .with_context(|| format!("could not create {}", data.display()))?;
@@ -1984,6 +2031,22 @@ mod tests {
         assert_eq!(wrap("one two three four", 9, 2), ["one two", "three ..."]);
         // A word longer than a line is cut where the line ends.
         assert_eq!(wrap("abcdefghijkl mn", 5, 3), ["abcde", "fghij", "kl mn"]);
+    }
+
+    #[test]
+    fn the_core_list_names_only_cores() {
+        let dir = std::env::temp_dir().join(format!("omniboy-cores-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(core_list(&dir).starts_with("no emulator cores in "));
+        std::fs::write(dir.join("ABOUT-THE-CORE.txt"), b"text").unwrap();
+        std::fs::write(dir.join("b_libretro.so"), b"not a library").unwrap();
+        std::fs::write(dir.join("a_libretro.dll"), b"not a library").unwrap();
+        let list = core_list(&dir);
+        let lines: Vec<&str> = list.lines().collect();
+        assert_eq!(lines.len(), 2, "{list}");
+        assert!(lines[0].starts_with("a_libretro.dll: could not be loaded ("));
+        assert!(lines[1].starts_with("b_libretro.so: could not be loaded ("));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
