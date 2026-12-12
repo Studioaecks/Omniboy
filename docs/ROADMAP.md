@@ -56,7 +56,12 @@ Two rules hold for every version:
       one-step removal.
 - [x] Linux: Omniboy as its own login session, with an installer and
       uninstaller of one file (not yet tried behind a real login screen).
-- Reading a cartridge directly through a USB cartridge reader.
+- [x] Reading a cartridge directly through a USB cartridge reader: the R
+      key on the start screen, or `omniboy --read-cartridge`, copies the
+      Game Boy or Game Boy Color cartridge in an Epilogue GB Operator, and
+      its save, into the games folder. Read-only (tried against a pretend
+      reader only, not yet with a real one).
+- Reading Game Boy Advance cartridges through the reader.
 - [x] Release packages that carry what a public release must: the licence
       texts of the emulator cores and where their source code is, the exact
       version of each core, and the licences of the Rust packages Omniboy

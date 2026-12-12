@@ -63,9 +63,46 @@ to a file:
 | Epilogue GB Operator | Game Boy, Color, Advance | The easiest to use. Its app also backs up and restores saves. |
 | insideGadgets GBxCart RW | Game Boy, Color, Advance | Cheaper. Works with the open-source FlashGBX program. |
 
+### Copying a cartridge with Omniboy
+
+With a GB Operator plugged in, Omniboy can copy a Game Boy or Game Boy
+Color cartridge by itself. Push the cartridge into the reader, close
+Epilogue's Playback app if it is open, and press **R** on Omniboy's start
+screen. The game appears in the list, named after its cartridge, with its
+save. From a terminal, `omniboy --read-cartridge` does the same and exits.
+
+- Omniboy only reads. It never writes to the cartridge and never changes
+  the reader, so the save on the cartridge stays as it is.
+- The game goes in the `games` folder, and the cartridge's save beside it
+  under the same name. Nothing that is already in the folder is replaced:
+  a game that is there already is recognised, and a save that differs from
+  one already there is kept under a name of its own. Once you have played
+  a game, Omniboy goes on with its own save and leaves the cartridge's
+  aside.
+- A copy is checked against the sums in the game's own header, and made a
+  second time if it does not add up. A cartridge that will not read
+  cleanly usually wants its contacts cleaned.
+- Game Boy Advance cartridges are not read yet. Copy those with Playback.
+- The reader is a serial port to the computer and needs no driver. On
+  Windows and Linux, Omniboy finds it by itself. On Linux your account
+  must be allowed to use the port, which Epilogue's Linux setup page
+  explains (usually: add yourself to the `dialout` or `uucp` group). On
+  macOS, or if it is not found, name the port: `omniboy --read-cartridge
+  --reader /dev/cu.usbmodem1101` (or `COM5`, `/dev/ttyACM0`), or put
+  `reader = "COM5"` in `omniboy-data/config.toml` for the R key.
+- If something goes wrong, `omniboy-data/reader-log.txt` holds what
+  Omniboy and the reader said to each other. It holds no game data.
+
+Epilogue does not publish how the reader is spoken to. Omniboy follows
+what the [gbopyrator](https://github.com/N0ciple/gbopyrator) project and
+the [notes by jaames](https://github.com/jaames/gb-operator-reverse-engineering)
+worked out. This part has been tried against a pretend reader only, not
+yet with a real one.
+
 Omniboy is an independent project. It is not affiliated with, endorsed by or
-sponsored by Nintendo, Game Freak, Creatures or The Pokémon Company. Game
-names are used only to say which cartridges Omniboy is compatible with.
+sponsored by Nintendo, Game Freak, Creatures, The Pokémon Company or
+Epilogue. Game and product names are used only to say what Omniboy is
+compatible with.
 
 ## Running it
 
@@ -295,6 +332,13 @@ OMNIBOY_TEST_CORE=/path/to/mgba_libretro.so \
 OMNIBOY_TEST_DS_CORE=/path/to/desmume_libretro.so \
 OMNIBOY_TEST_3DS_CORE=/path/to/azahar_libretro.so cargo test
 ```
+
+Copying a cartridge can be tried without a reader or a cartridge. On Linux
+or macOS, make a pair of connected ports with
+`socat -d -d pty,raw,echo=0 pty,raw,echo=0`, stand a pretend reader with a
+made-up cartridge on one with
+`cargo run --example pretend_reader -- /dev/pts/3`, and point Omniboy at
+the other with `--reader /dev/pts/4`.
 
 ## How it works
 

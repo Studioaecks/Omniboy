@@ -5,6 +5,8 @@
 
 #[cfg(feature = "audio")]
 mod audio;
+#[cfg(feature = "reader")]
+mod cartridge;
 #[cfg(feature = "gamepad")]
 mod gamepad;
 mod gl;
@@ -84,6 +86,14 @@ Usage: omniboy [GAME FILE] [OPTIONS]
                        omniboy-data folder.
   --frames N           With --try: how many frames to run each game for
                        (600 unless given).
+  --read-cartridge     Copy the cartridge in a GB Operator reader, and its
+                       save, into the games folder, then exit. For Game
+                       Boy and Game Boy Color cartridges. Nothing is ever
+                       written to the cartridge. On the start screen the
+                       R key does the same.
+  --reader PORT        The reader's serial port, when Omniboy does not
+                       find it by itself: COM5, /dev/ttyACM0 or
+                       /dev/cu.usbmodem1101, for example.
   --cores              List the emulator cores in the cores folder with
                        their versions, then exit.
   --version            Show the version of Omniboy, then exit.
@@ -123,6 +133,8 @@ struct Config {
     /// Games played lately, newest first.
     #[serde(default)]
     recent: Vec<PathBuf>,
+    /// The serial port of the cartridge reader, when it has to be named.
+    reader: Option<PathBuf>,
 }
 
 /// How many played games are remembered.
@@ -169,6 +181,10 @@ struct Options {
     try_games: Vec<PathBuf>,
     /// How many frames each of them runs for.
     frames: Option<u32>,
+    /// Copy the cartridge in the reader into the games folder and exit.
+    read_cartridge: bool,
+    /// The reader's serial port, when the player names it.
+    reader: Option<PathBuf>,
 }
 
 fn parse_args() -> Result<Option<Options>> {
@@ -180,6 +196,8 @@ fn parse_args() -> Result<Option<Options>> {
         session: false,
         try_games: Vec::new(),
         frames: None,
+        read_cartridge: false,
+        reader: None,
     };
     let mut args = std::env::args_os().skip(1);
     while let Some(arg) = args.next() {
@@ -216,6 +234,10 @@ fn parse_args() -> Result<Option<Options>> {
                         .filter(|&n| n > 0)
                         .context("--frames needs a number above zero")?,
                 );
+            }
+            Some("--read-cartridge") => o.read_cartridge = true,
+            Some("--reader") => {
+                o.reader = Some(args.next().context("--reader needs a port")?.into())
             }
             Some("--core") => o.core = Some(args.next().context("--core needs a path")?.into()),
             Some("--handoff") => {
@@ -752,6 +774,12 @@ fn menu_items(as_desktop: bool, teachable: bool) -> Vec<Item> {
 /// What the bedroom PC can lead to. The first entry is the real computer.
 const PC_CHOICES: [&str; 2] = ["Computer", "Item storage"];
 
+/// The start screen's line about the cartridge reader.
+#[cfg(feature = "reader")]
+const READER_HINT: &str = "R copies the cartridge in a GB Operator";
+#[cfg(not(feature = "reader"))]
+const READER_HINT: &str = "";
+
 enum Screen {
     /// No game is running: the start screen. It lists the known games and
     /// waits for a choice, or for a game file dropped on the window.
@@ -836,6 +864,9 @@ struct App {
     frames_since_save: u32,
     #[cfg(feature = "audio")]
     audio: Option<audio::Audio>,
+    /// A cartridge being copied from the reader in the background.
+    #[cfg(feature = "reader")]
+    reading: Option<cartridge::Reading>,
 }
 
 impl App {
@@ -889,6 +920,60 @@ impl App {
             .unwrap_or(0);
         self.note = None;
         self.screen = Screen::NeedGame;
+    }
+
+    /// Starts copying the cartridge in the reader into the games folder.
+    #[cfg(feature = "reader")]
+    fn read_cartridge(&mut self) {
+        if self.reading.is_some() {
+            return;
+        }
+        let port = self
+            .options
+            .reader
+            .clone()
+            .or_else(|| self.config.reader.clone());
+        self.reading = Some(cartridge::Reading::start(
+            self.places.games.clone(),
+            self.places.data.clone(),
+            port,
+        ));
+        self.note = Some("Looking for the reader and its cartridge.".into());
+    }
+
+    /// Takes the news of a cartridge being copied: progress as a line
+    /// along the bottom, and at the end the game in the list, picked.
+    #[cfg(feature = "reader")]
+    fn hear_the_reader(&mut self) {
+        let Some(news) = self.reading.as_ref().and_then(|reading| reading.latest()) else {
+            return;
+        };
+        match news {
+            cartridge::News::Progress(step, percent) => {
+                self.note = Some(format!("{}: {percent}%", cartridge::words(step)));
+            }
+            cartridge::News::Done(outcome) => {
+                self.reading = None;
+                match outcome {
+                    Ok(outcome) => {
+                        report!("copied a cartridge: {}", outcome.cartridge);
+                        let mut note = outcome.lines.join(" ");
+                        if matches!(self.screen, Screen::NeedGame) {
+                            self.show_games();
+                            if let Some(at) = self.games.iter().position(|g| *g == outcome.game) {
+                                self.pick = at;
+                                note.push_str(" Enter to play.");
+                            }
+                        }
+                        self.note = Some(note);
+                    }
+                    Err(problem) => {
+                        report!("no cartridge was copied: {problem}");
+                        self.note = Some(problem);
+                    }
+                }
+            }
+        }
     }
 
     fn frame_time(&self) -> Duration {
@@ -951,6 +1036,8 @@ impl App {
             take_keyboard(&g.window);
         }
         self.poll_gamepads(el);
+        #[cfg(feature = "reader")]
+        self.hear_the_reader();
         match self.screen {
             Screen::NeedGame | Screen::Menu { .. } | Screen::Choosing { .. } => {}
             Screen::Playing => {
@@ -1468,6 +1555,8 @@ impl App {
                     self.load_game(&game, el);
                 }
             }
+            #[cfg(feature = "reader")]
+            Screen::NeedGame if code == KeyCode::KeyR => self.read_cartridge(),
             Screen::NeedGame if code == KeyCode::Escape => {
                 if account::is_desktop() || self.as_desktop {
                     self.choose(Item::SignOut, el);
@@ -1615,10 +1704,11 @@ impl App {
                         ui::SHADE,
                         "Use a game you dumped from your own cartridge",
                     );
-                    c.text_centred(mid + 4 * line, scale, ui::SHADE, leave);
+                    c.text_centred(mid + 3 * line, scale, ui::SHADE, READER_HINT);
+                    c.text_centred(mid + 5 * line, scale, ui::SHADE, leave);
                 } else {
                     let rows = LIST_ROWS.min(self.games.len());
-                    let top = mid - (rows as i32 + 7) * line / 2;
+                    let top = mid - (rows as i32 + 8) * line / 2;
                     c.text_centred(top, scale * 3, ui::YELLOW, "OMNIBOY");
                     // Keep the picked game in view.
                     let first = self
@@ -1664,7 +1754,8 @@ impl App {
                             "Drop a game file here to add it"
                         },
                     );
-                    c.text_centred(below + 3 * line, scale, ui::SHADE, leave);
+                    c.text_centred(below + 3 * line, scale, ui::SHADE, READER_HINT);
+                    c.text_centred(below + 4 * line, scale, ui::SHADE, leave);
                 }
             }
             Screen::Menu { selected, confirm } => {
@@ -1948,12 +2039,13 @@ impl ApplicationHandler for App {
 }
 
 /// The options that only print something and exit.
-const PRINTING: [&str; 6] = [
+const PRINTING: [&str; 7] = [
     "-h",
     "--help",
     "--cores",
     "--version",
     "--try",
+    "--read-cartridge",
     "--restore-desktop",
 ];
 
@@ -2006,6 +2098,16 @@ fn main() -> Result<()> {
         });
     }
     let config = places.load_config();
+    if options.read_cartridge {
+        #[cfg(feature = "reader")]
+        {
+            let port = options.reader.or(config.reader);
+            let copied = cartridge::run(&places.games, &places.data, port.as_deref());
+            std::process::exit(if copied { 0 } else { 1 });
+        }
+        #[cfg(not(feature = "reader"))]
+        bail!("this build of Omniboy cannot read cartridges");
+    }
     let _ = LOG.set(places.data.join("omniboy.log"));
     let as_desktop = account::is_desktop() || options.session;
     // With no desktop behind it, the only place to hand the screen to is
@@ -2049,6 +2151,8 @@ fn main() -> Result<()> {
         frames_since_save: 0,
         #[cfg(feature = "audio")]
         audio: None,
+        #[cfg(feature = "reader")]
+        reading: None,
     };
     let event_loop = EventLoop::new()?;
     event_loop.run_app(&mut app)?;

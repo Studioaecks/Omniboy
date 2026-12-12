@@ -16,21 +16,35 @@ glutin = "0.32"
 glutin-winit = "0.5"
 libloading = "0.9.1"
 serde = { version = "1.0.229", features = ["derive"] }
+serial2 = { version = "0.2.40", optional = true }
 sha1 = "0.11.0"
 softbuffer = "0.4"
 toml = "1.2.3"
 winit = "0.30"
 
 [features]
-default = ["audio", "gamepad"]
+default = ["audio", "gamepad", "reader"]
 audio = ["dep:cpal"]
 gamepad = ["dep:gilrs"]
+# Reading cartridges through a USB cartridge reader.
+reader = ["dep:serial2"]
 
 [target."cfg(windows)".dependencies]
 windows-sys = { version = "0.61.2", features = ["Win32_System_Shutdown", "Win32_System_StationsAndDesktops", "Win32_Foundation", "Win32_System_Console"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = "0.13.2"
+
+[dev-dependencies]
+serial2 = "0.2.40"
+
+# The tests stand a pretend reader on one end of a pair of connected ports.
+[target.'cfg(unix)'.dev-dependencies]
+serial2 = { version = "0.2.40", features = ["unix"] }
+
+[[example]]
+name = "pretend_reader"
+required-features = ["reader"]
 
 [profile.release]
 opt-level = 3
