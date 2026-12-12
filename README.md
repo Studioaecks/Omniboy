@@ -152,11 +152,12 @@ compatible with.
 
    A game kept in a zip plays straight out of it, as long as the zip
    holds one game: Game Boy, Color, Advance and dual-screen games. The
-   zip is only read. For a dual-screen game Omniboy keeps an unpacked
-   copy in `omniboy-data/unpacked`, because that core reads the file by
-   itself; only the four played last are kept, and the folder can be
-   emptied at any time. Games of the 3D handheld are too large for this,
-   so unpack those yourself, and so are zips with a password.
+   zip is only read, and the save is named after the zip. For a
+   dual-screen game Omniboy keeps an unpacked copy in
+   `omniboy-data/unpacked`, because that core reads the file by itself;
+   only the four played last are kept, and the folder can be emptied at
+   any time. Games of the 3D handheld are too large for this, so unpack
+   those yourself, and a zip with a password has to be unpacked too.
 
 Everything Omniboy writes (settings, saves) goes in an `omniboy-data` folder
 beside the program. The clock of games that have one is kept with the save. If a save file sits next to your game file, Omniboy

@@ -1017,14 +1017,16 @@ fn a_game_is_played_out_of_a_zip() {
         assert!(text.contains("== Dual.zip =="), "{text}");
         assert!(text.contains("system:   dual-screen handheld"), "{text}");
         assert!(text.contains("result:   starts and runs"), "{text}");
-        let copies: Vec<String> = std::fs::read_dir(dir.join("omniboy-data/try/unpacked"))
+        // The copy is called what the zip is called, in a folder of its
+        // own, so the save this core keeps is named after the zip.
+        let homes: Vec<PathBuf> = std::fs::read_dir(dir.join("omniboy-data/try/unpacked"))
             .unwrap()
-            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .map(|entry| entry.unwrap().path())
             .collect();
-        assert_eq!(copies.len(), 1, "{copies:?}");
-        assert!(
-            copies[0].starts_with("Dual-") && copies[0].ends_with(".nds"),
-            "{copies:?}"
+        assert_eq!(homes.len(), 1, "{homes:?}");
+        assert_eq!(
+            std::fs::read(homes[0].join("Dual.nds")).unwrap(),
+            tiny_dual_screen_game()
         );
         // A second start uses the copy that is there.
         let (fine, text) = try_it(&dual, &ds_core);

@@ -202,10 +202,15 @@ pub fn read(path: &Path, inside: &Inside) -> Result<Vec<u8>, Problem> {
 }
 
 /// The unpacked copy of a zipped game for a core that reads the game file
-/// by itself: written into `folder` unless it is there from an earlier
-/// time. Its name carries the zip's name and the game's checksum, so a zip
-/// that is replaced by another gets a copy of its own. Only the few copies
-/// played last are kept; the folder can be emptied at any time.
+/// by itself: written under `folder` unless it is there from an earlier
+/// time.
+///
+/// The copy is called what the zip is called, because such a core names
+/// the save it keeps after the game file: the save then stays the same
+/// when the zip is replaced by a newer one, or unpacked by hand under its
+/// own name. Each copy sits in a folder named by the game's checksum, so
+/// two zips of one name never share a copy. Only the few copies played
+/// last are kept; the folder can be emptied at any time.
 pub fn unpacked(
     game: &[u8],
     inside: &Inside,
@@ -214,7 +219,8 @@ pub fn unpacked(
 ) -> std::io::Result<PathBuf> {
     let stem = zip.file_stem().unwrap_or_default().to_string_lossy();
     let (_, ending) = name_and_ending(&inside.name);
-    let copy = folder.join(format!("{stem}-{:08x}.{ending}", inside.crc));
+    let home = folder.join(format!("{:08x}", inside.crc));
+    let copy = home.join(format!("{stem}.{ending}"));
     let there = std::fs::metadata(&copy).is_ok_and(|m| m.is_file() && m.len() == game.len() as u64);
     if there {
         // Played now: it moves to the front of the queue.
@@ -222,10 +228,10 @@ pub fn unpacked(
             let _ = file.set_modified(std::time::SystemTime::now());
         }
     } else {
-        std::fs::create_dir_all(folder)?;
+        std::fs::create_dir_all(&home)?;
         // Written whole before it gets its name, so a copy cut short by a
         // crash is never taken for the game.
-        let part = copy.with_extension(format!("{ending}.part"));
+        let part = home.join(format!("{stem}.{ending}.part"));
         std::fs::write(&part, game)?;
         std::fs::rename(&part, &copy)?;
     }
@@ -233,28 +239,53 @@ pub fn unpacked(
     Ok(copy)
 }
 
-/// Removes all but the copies played last. `keep` always stays.
+/// True for the name of a folder `unpacked` makes: a checksum in hex.
+fn is_checksum(name: &str) -> bool {
+    name.len() == 8 && name.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Removes all but the copies played last. `keep` always stays, and so
+/// does everything that `unpacked` did not put there.
 fn tidy(folder: &Path, keep: &Path) {
-    let mut copies: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(folder)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|entry| {
-            let path = entry.path();
-            let name = path.file_name()?.to_str()?.to_string();
-            let (_, ending) = name_and_ending(&name);
+    let inside = |folder: &Path| -> Vec<PathBuf> {
+        std::fs::read_dir(folder)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .collect()
+    };
+    let name = |path: &Path| {
+        path.file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
+    };
+    let mut copies = Vec::new();
+    for home in inside(folder) {
+        if !home.is_dir() || !is_checksum(&name(&home)) {
+            continue;
+        }
+        for path in inside(&home) {
+            let (_, ending) = name_and_ending(&name(&path));
             let ours = ENDINGS.contains(&ending.as_str()) || ending == "part";
-            let meta = entry.metadata().ok()?;
-            (ours && meta.is_file() && path != keep).then(|| {
-                let when = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
-                (when, path)
-            })
-        })
-        .collect();
+            let Ok(meta) = std::fs::metadata(&path) else {
+                continue;
+            };
+            if ours && meta.is_file() && path != keep {
+                copies.push((meta.modified().unwrap_or(std::time::UNIX_EPOCH), path));
+            }
+        }
+    }
     copies.sort();
     copies.reverse();
     for (_, old) in copies.into_iter().skip(KEPT - 1) {
-        let _ = std::fs::remove_file(old);
+        let _ = std::fs::remove_file(&old);
+        // The folder goes with its last copy. A folder that still holds
+        // something stays.
+        if let Some(home) = old.parent() {
+            let _ = std::fs::remove_dir(home);
+        }
     }
 }
 
@@ -405,9 +436,10 @@ mod tests {
         let data = read(&zip, &inside).unwrap();
 
         let copy = unpacked(&data, &inside, &zip, &store).unwrap();
+        // Called what the zip is called, in a folder of its own.
         assert_eq!(
-            copy.file_name().unwrap().to_string_lossy(),
-            format!("Game-{:08x}.nds", inside.crc)
+            copy,
+            store.join(format!("{:08x}", inside.crc)).join("Game.nds")
         );
         assert_eq!(std::fs::read(&copy).unwrap(), data);
         // The same game again: the copy is used as it is.
@@ -419,8 +451,11 @@ mod tests {
         unpacked(&data, &inside, &zip, &store).unwrap();
         assert_eq!(std::fs::read(&copy).unwrap(), data);
 
-        // Other games come and go; a file that is not a copy is left alone.
+        // Other games come and go. What is not a copy is left alone.
         std::fs::write(store.join("notes.txt"), b"mine").unwrap();
+        std::fs::create_dir_all(store.join("my folder")).unwrap();
+        std::fs::write(store.join("my folder/mine.nds"), b"mine").unwrap();
+        std::fs::write(copy.with_file_name("notes.txt"), b"mine").unwrap();
         let mut made = vec![copy];
         for n in 0..KEPT as u32 + 2 {
             let other = Inside {
@@ -444,6 +479,9 @@ mod tests {
         assert_eq!(kept, KEPT, "{left:?}");
         assert!(made.last().unwrap().exists(), "the newest stays");
         assert!(!made[0].exists(), "the oldest went");
+        assert!(!made[1].exists() && !made[1].parent().unwrap().exists());
         assert!(store.join("notes.txt").exists());
+        assert!(store.join("my folder/mine.nds").exists());
+        assert!(made[0].with_file_name("notes.txt").exists());
     }
 }
