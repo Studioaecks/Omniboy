@@ -1184,6 +1184,9 @@ struct App {
     frames_since_save: u32,
     #[cfg(feature = "audio")]
     audio: Option<audio::Audio>,
+    /// When to try next to open a sound output that is missing.
+    #[cfg(feature = "audio")]
+    sound_retry: audio::Retry,
     /// A cartridge being copied from the reader in the background.
     #[cfg(feature = "reader")]
     reading: Option<cartridge::Reading>,
@@ -1213,6 +1216,7 @@ impl App {
                     self.audio = audio::Audio::open(session.core.sample_rate)
                         .map_err(|e| report!("no sound: {e}"))
                         .ok();
+                    self.sound_retry = audio::Retry::new(Instant::now());
                 }
                 self.config.game = Some(game.to_path_buf());
                 self.config.recent.retain(|p| p != game);
@@ -1421,6 +1425,31 @@ impl App {
         }
     }
 
+    /// Sound that has stopped, or never started, is opened again while a
+    /// game is played: headphones plugged in or pulled out end the output
+    /// on Windows, a screen with speakers is switched off, a headset is
+    /// connected after the game began.
+    #[cfg(feature = "audio")]
+    fn mend_sound(&mut self) {
+        let Some(s) = &self.session else {
+            return;
+        };
+        if self.audio.as_ref().is_some_and(|a| a.is_lost()) {
+            report!("the sound output ended, opening it again");
+            self.audio = None;
+            self.sound_retry = audio::Retry::new(Instant::now());
+            // At once: the system has usually chosen the new output by
+            // the time it ends the old one.
+            self.audio = audio::Audio::open(s.core.sample_rate).ok();
+        }
+        if self.audio.is_none() && self.sound_retry.due(Instant::now()) {
+            self.audio = audio::Audio::open(s.core.sample_rate).ok();
+            if self.audio.is_some() {
+                report!("sound is back");
+            }
+        }
+    }
+
     /// Advances Omniboy by one frame.
     fn tick(&mut self, el: &ActiveEventLoop) {
         if self.options.session
@@ -1435,6 +1464,10 @@ impl App {
         self.poll_gamepads(el);
         #[cfg(feature = "reader")]
         self.hear_the_reader();
+        #[cfg(feature = "audio")]
+        if matches!(self.screen, Screen::Playing) {
+            self.mend_sound();
+        }
         match self.screen {
             Screen::NeedGame | Screen::Menu { .. } | Screen::Choosing { .. } | Screen::Twice => {}
             Screen::Playing => {
@@ -2676,6 +2709,8 @@ fn run() -> Result<()> {
         frames_since_save: 0,
         #[cfg(feature = "audio")]
         audio: None,
+        #[cfg(feature = "audio")]
+        sound_retry: audio::Retry::new(Instant::now()),
         #[cfg(feature = "reader")]
         reading: None,
     };

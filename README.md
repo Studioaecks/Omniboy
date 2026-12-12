@@ -177,6 +177,10 @@ start of the game and for as long as it lasts. Leaving such a game is
 held back once: the menu says that it is not saved, and choosing the same
 thing again leaves without saving.
 
+Sound goes where the system sends it. When that changes in the middle
+of a game (headphones plugged in or pulled out, a headset connecting),
+Omniboy opens the new output by itself.
+
 One Omniboy at a time plays from a folder. Two would write over each
 other's saves: the one waiting behind your desktop, say, and a second one
 started because the first seemed gone. A second one says so and starts no
