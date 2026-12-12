@@ -65,6 +65,9 @@ Two rules hold for every version:
 - [x] Games that live elsewhere: a folder dropped on the window, or named
       with `--games`, is listed on the start screen with the folders right
       inside it, and its games stay where they are.
+- [x] A game kept in a zip plays straight out of it: Game Boy, Color,
+      Advance and dual-screen games, one game to a zip. The zip is only
+      read.
 - [x] Release packages that carry what a public release must: the licence
       texts of the emulator cores and where their source code is, the exact
       version of each core, and the licences of the Rust packages Omniboy

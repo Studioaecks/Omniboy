@@ -21,6 +21,7 @@ use omniboy::retro::{self, Core, pad};
 use omniboy::teach::{self, Lesson};
 use omniboy::typing::Typist;
 use omniboy::ui::{self, Canvas, Fit};
+use omniboy::zipped;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::num::NonZeroU32;
@@ -65,6 +66,8 @@ Usage: omniboy [GAME FILE] [OPTIONS]
                        file onto the Omniboy window, or keep your games
                        in the games folder beside Omniboy and pick
                        one on the start screen.
+                       A zip with one game in it works too, except for
+                       games of the 3D handheld.
   --games FOLDER       Also list the games in FOLDER on the start screen,
                        and those in the folders right inside it. Can be
                        given more than once. A folder dropped onto the
@@ -189,6 +192,8 @@ fn games_in(folder: &Path) -> Vec<PathBuf> {
             .is_some_and(|e| {
                 matches!(e.as_str(), "gb" | "gbc" | "sgb" | "gba" | "nds")
                     || library::EXTENSIONS_3D.contains(&e.as_str())
+                    // A zip counts when there is a game in it.
+                    || (e == "zip" && zipped::holds_a_game(p))
             })
     };
     let inside = |folder: &Path| -> Vec<PathBuf> {
@@ -476,12 +481,20 @@ impl Session {
         core_override: Option<&Path>,
         lend_gl: &mut dyn FnMut() -> Option<Box<dyn retro::GlHost>>,
     ) -> Result<Session> {
-        let rom = library::read_game(game)
-            .with_context(|| format!("could not read {}", game.display()))?;
-        if rom.starts_with(b"PK\x03\x04") {
-            bail!("that is a zip archive, unpack the game file first");
-        }
-        let info = library::identify(&rom, Some(game));
+        // A game kept in a zip is played out of it. What it is called
+        // inside the zip says what kind of game it is.
+        let inside = if zipped::is_zip(game) {
+            Some(zipped::game_inside(game)?)
+        } else {
+            None
+        };
+        let rom = match &inside {
+            Some(inside) => zipped::read(game, inside)?,
+            None => library::read_game(game)
+                .with_context(|| format!("could not read {}", game.display()))?,
+        };
+        let named = inside.as_ref().map(|inside| PathBuf::from(&inside.name));
+        let info = library::identify(&rom, Some(named.as_deref().unwrap_or(game)));
         if info.platform == Platform::Unknown {
             bail!("that does not look like a game Omniboy can play");
         }
@@ -527,7 +540,17 @@ impl Session {
             None
         };
         let lent = gl.is_some();
-        let mut core = match Core::start_with_gl(&core_path, rom, game, &places.data, gl) {
+        // The dual-screen core reads the game file by itself, so a zipped
+        // game is unpacked for it into Omniboy's own folder, once.
+        let unpacked = match &inside {
+            Some(inside) if dual => Some(
+                zipped::unpacked(&rom, inside, game, &places.data.join("unpacked"))
+                    .context("could not unpack the game from its zip")?,
+            ),
+            _ => None,
+        };
+        let file = unpacked.as_deref().unwrap_or(game);
+        let mut core = match Core::start_with_gl(&core_path, rom, file, &places.data, gl) {
             // A core built without graphics-card drawing, or a card it
             // cannot use, still leaves drawing by itself.
             Err(e) if three_d && lent => {

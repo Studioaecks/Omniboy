@@ -150,6 +150,14 @@ compatible with.
    line of `omniboy-data/config.toml`; take one out there to stop listing
    it.
 
+   A game kept in a zip plays straight out of it, as long as the zip
+   holds one game: Game Boy, Color, Advance and dual-screen games. The
+   zip is only read. For a dual-screen game Omniboy keeps an unpacked
+   copy in `omniboy-data/unpacked`, because that core reads the file by
+   itself; only the four played last are kept, and the folder can be
+   emptied at any time. Games of the 3D handheld are too large for this,
+   so unpack those yourself, and so are zips with a password.
+
 Everything Omniboy writes (settings, saves) goes in an `omniboy-data` folder
 beside the program. The clock of games that have one is kept with the save. If a save file sits next to your game file, Omniboy
 copies it in on first start and never changes your original.
@@ -368,6 +376,7 @@ the other with `--reader /dev/pts/4`.
 | --- | --- | --- |
 | Core host | `src/retro.rs` | Loads an emulator core through the libretro interface and gives it a screen, sound, buttons and a save file. |
 | Game library | `src/library.rs` | Recognises the game file by SHA-1 and by its header. |
+| Zipped games | `src/zipped.rs` | Finds the one game in a zip and unpacks it, into memory or, for a core that reads files, into `omniboy-data/unpacked`. |
 | Game profiles | `src/profile.rs`, `profiles/` | Per game: which memory values mean "the bedroom PC is on". Data only. |
 | Teaching | `src/teach.rs`, `src/picture.rs` | Learns a game's bedroom PC from six moments the player shows, by memory and by picture. |
 | Handoff | `src/handoff.rs` | Gives the screen to the real system and notices when the player is back. |

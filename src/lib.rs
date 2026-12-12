@@ -9,3 +9,4 @@ pub mod retro;
 pub mod teach;
 pub mod typing;
 pub mod ui;
+pub mod zipped;

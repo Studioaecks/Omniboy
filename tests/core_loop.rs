@@ -9,7 +9,7 @@
 
 use omniboy::profile::{Profile, Watcher};
 use omniboy::retro::Core;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 /// Omniboy hosts one core at a time, so these tests take turns.
@@ -924,5 +924,122 @@ fn the_program_tries_a_game_and_reports() {
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(!out.status.success(), "{text}");
     assert!(text.contains("1 of 2 started and ran."), "{text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Writes a zip that holds one file.
+fn zip_of(path: &Path, name: &str, data: &[u8]) {
+    use std::io::Write;
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+    zip.start_file(name, zip::write::SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(data).unwrap();
+    zip.finish().unwrap();
+}
+
+/// A game kept in a zip is played out of it, by the program itself. The
+/// core of the small handhelds takes the game from memory, the dual-screen
+/// core reads a file, so that one gets an unpacked copy. Needs
+/// OMNIBOY_TEST_CORE, and OMNIBOY_TEST_DS_CORE for the second half.
+#[test]
+fn a_game_is_played_out_of_a_zip() {
+    use std::process::Command;
+
+    let _turn = ONE_CORE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(core_path) = std::env::var_os("OMNIBOY_TEST_CORE").map(PathBuf::from) else {
+        eprintln!("OMNIBOY_TEST_CORE is not set, skipping");
+        return;
+    };
+    let built = PathBuf::from(env!("CARGO_BIN_EXE_omniboy"));
+    let dir = std::env::temp_dir().join(format!("omniboy-zip-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("games")).unwrap();
+    let program = dir.join(built.file_name().unwrap());
+    std::fs::copy(&built, &program).unwrap();
+    let try_it = |game: &Path, core: &Path| {
+        let out = Command::new(&program)
+            .arg("--try")
+            .arg(game)
+            .arg("--core")
+            .arg(core)
+            .args(["--frames", "60"])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        (out.status.success(), format!("{text}\n{said}"))
+    };
+
+    let packed = dir.join("games/Packed.zip");
+    zip_of(&packed, "folder/tiny.gb", &tiny_game());
+    let before = std::fs::read(&packed).unwrap();
+    let (fine, text) = try_it(&packed, &core_path);
+    assert!(fine, "{text}");
+    assert!(text.contains("== Packed.zip =="), "{text}");
+    assert!(
+        text.contains("system:   Game Boy or Game Boy Color"),
+        "{text}"
+    );
+    assert!(text.contains("result:   starts and runs"), "{text}");
+    assert!(
+        !dir.join("omniboy-data/try/unpacked").exists(),
+        "this core needs no unpacked copy"
+    );
+
+    // In a folder of games the zip is one of them, and a zip with no game
+    // in it is not.
+    zip_of(&dir.join("games/Letters.zip"), "letter.txt", b"not a game");
+    let (fine, text) = try_it(&dir.join("games"), &core_path);
+    assert!(fine, "{text}");
+    assert!(text.contains("1 of 1 started and ran."), "{text}");
+
+    // A zip that cannot be played says why, in words.
+    let both = dir.join("Both.zip");
+    {
+        use std::io::Write;
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&both).unwrap());
+        for name in ["one.gb", "two.gb"] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(&tiny_game()).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+    let (fine, text) = try_it(&both, &core_path);
+    assert!(!fine, "{text}");
+    assert!(text.contains("That zip holds 2 games"), "{text}");
+
+    if let Some(ds_core) = std::env::var_os("OMNIBOY_TEST_DS_CORE").map(PathBuf::from) {
+        let dual = dir.join("games/Dual.zip");
+        zip_of(&dual, "inner name.nds", &tiny_dual_screen_game());
+        let (fine, text) = try_it(&dual, &ds_core);
+        assert!(fine, "{text}");
+        assert!(text.contains("== Dual.zip =="), "{text}");
+        assert!(text.contains("system:   dual-screen handheld"), "{text}");
+        assert!(text.contains("result:   starts and runs"), "{text}");
+        let copies: Vec<String> = std::fs::read_dir(dir.join("omniboy-data/try/unpacked"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(copies.len(), 1, "{copies:?}");
+        assert!(
+            copies[0].starts_with("Dual-") && copies[0].ends_with(".nds"),
+            "{copies:?}"
+        );
+        // A second start uses the copy that is there.
+        let (fine, text) = try_it(&dual, &ds_core);
+        assert!(fine, "{text}");
+        assert_eq!(
+            std::fs::read_dir(dir.join("omniboy-data/try/unpacked"))
+                .unwrap()
+                .count(),
+            1
+        );
+    } else {
+        eprintln!("OMNIBOY_TEST_DS_CORE is not set, skipping the dual-screen half");
+    }
+
+    // The zips are only ever read.
+    assert_eq!(std::fs::read(&packed).unwrap(), before);
     let _ = std::fs::remove_dir_all(&dir);
 }
