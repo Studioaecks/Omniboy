@@ -96,7 +96,9 @@ Two rules hold for every version:
 - [x] A save that cannot be written is told to the player, above the game
       and before the game is left.
 - [x] A game that has saved is on the drive within about a second, where
-      it could take ten. Asked to end by the system (sign-out, shutdown),
+      it could take ten: sent all the way to the drive before it takes
+      the old save's place, by a thread of its own, so the game does not
+      wait for a slow drive. Asked to end by the system (sign-out, shutdown),
       Omniboy saves and leaves in good order: on Linux and macOS, and on
       Windows, where the system asks through the window (tried by saying
       to the window what the system says, not with a real shutdown).

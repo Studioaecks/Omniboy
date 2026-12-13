@@ -191,8 +191,11 @@ emulator writes, is taken as well.
 
 When a Game Boy, Color or Advance game says it has saved, the save is
 on the drive within about a second, so the computer can be switched off
-as the handheld could. Signing out or shutting down while Omniboy runs
-also saves the game first, on all three systems.
+as the handheld could. It is sent all the way to the drive, not left
+waiting in the system's memory, before it takes the old save's place,
+and the save before it is kept beside it as a `.bak` file. Signing out or
+shutting down while Omniboy runs also saves the game first, on all three
+systems.
 
 If a save cannot be written (a full drive, a folder Omniboy may not
 write in), Omniboy says so above the game, with the reason, from the

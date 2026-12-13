@@ -748,7 +748,16 @@ impl Places {
         };
         let file = self.config_file();
         let beside = file.with_extension("toml.tmp");
-        let whole = std::fs::write(&beside, &text).and_then(|()| std::fs::rename(&beside, &file));
+        let whole = (|| {
+            use std::io::Write;
+            let mut new = std::fs::File::create(&beside)?;
+            new.write_all(text.as_bytes())?;
+            // On the drive before it takes the old file's place: a file
+            // only in the system's memory can come back empty.
+            to_the_drive(&new)?;
+            drop(new);
+            std::fs::rename(&beside, &file)
+        })();
         if whole.is_err() {
             // The old way, where a file cannot be put in another's place.
             let _ = std::fs::remove_file(&beside);
@@ -875,6 +884,86 @@ fn can_keep_saves(saves: &Path) -> std::io::Result<()> {
     // new file for a moment, and one left behind does no harm.
     let _ = std::fs::remove_file(&probe);
     Ok(())
+}
+
+/// Writes a game's save so that neither a crash nor a power cut can leave
+/// half of one. The new save is written beside the old one and sent all
+/// the way to the drive (not left in the system's memory, where it can
+/// wait for seconds) before it takes the old one's place; the old one is
+/// kept once as `.bak`.
+fn write_whole(path: &Path, save: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let tmp = path.with_extension("sav.tmp");
+    let mut file = std::fs::File::create(&tmp)?;
+    file.write_all(save)?;
+    to_the_drive(&file)?;
+    drop(file);
+    if path.exists() {
+        std::fs::copy(path, path.with_extension("sav.bak"))?;
+    }
+    std::fs::rename(&tmp, path)?;
+    // The new name has to reach the drive as well. Should it not, the
+    // drive holds the old save, whole.
+    #[cfg(unix)]
+    let named = path.parent().map(std::fs::File::open);
+    #[cfg(not(unix))]
+    let named = Some(std::fs::OpenOptions::new().write(true).open(path));
+    if let Some(Ok(named)) = named {
+        let _ = to_the_drive(&named);
+    }
+    Ok(())
+}
+
+/// Has the system send what was written to `file` to the drive now. A
+/// drive that has no such thing to offer is taken at its word; one that
+/// fails at it (it is full, it is gone) has not kept the file.
+fn to_the_drive(file: &std::fs::File) -> std::io::Result<()> {
+    use std::io::ErrorKind::{InvalidInput, Unsupported};
+    match file.sync_all() {
+        Err(e) if matches!(e.kind(), InvalidInput | Unsupported) => Ok(()),
+        done => done,
+    }
+}
+
+/// A save on its way to the drive while the game goes on. Sending it all
+/// the way there can take a drive a moment, long enough to be heard as a
+/// gap in the sound, so a thread of its own does the waiting.
+struct Writing {
+    save: Vec<u8>,
+    thread: Option<std::thread::JoinHandle<std::io::Result<()>>>,
+}
+
+impl Writing {
+    fn begin(path: PathBuf, save: Vec<u8>) -> Writing {
+        let bytes = save.clone();
+        let thread = std::thread::spawn(move || write_whole(&path, &bytes));
+        Writing {
+            save,
+            thread: Some(thread),
+        }
+    }
+
+    fn is_done(&self) -> bool {
+        self.thread.as_ref().is_none_or(|t| t.is_finished())
+    }
+
+    /// Waits for it: the save, and how writing it went.
+    fn end(mut self) -> (Vec<u8>, std::io::Result<()>) {
+        let went = match self.thread.take().map(|t| t.join()) {
+            Some(Ok(went)) => went,
+            _ => Err(std::io::Error::other("the save was not written")),
+        };
+        (std::mem::take(&mut self.save), went)
+    }
+}
+
+impl Drop for Writing {
+    /// Nothing else reads or writes the save while this one is written.
+    fn drop(&mut self) {
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
 }
 
 /// A reason from the system in the fewest words: without the number it
@@ -1053,6 +1142,8 @@ struct Session {
     /// The game's save as it was at the last look, while it differs from
     /// what is on the drive.
     seen: Vec<u8>,
+    /// A save on its way to the drive beside the game.
+    writing: Option<Writing>,
     /// The core file that runs it.
     core_file: PathBuf,
     /// One line about the game, shown in the menu.
@@ -1211,6 +1302,7 @@ impl Session {
             save_path,
             saved,
             seen: Vec::new(),
+            writing: None,
             core_file: core_path,
             label,
             info,
@@ -1227,24 +1319,54 @@ impl Session {
     }
 
     /// Writes the game's save when it has changed since it was last
-    /// written: true when it wrote, false when there was nothing new. The
-    /// previous file is kept once as `.bak`, and the new one is written
-    /// whole before it replaces the old, so a crash or power cut cannot
-    /// leave half a save. An
-    /// error means the game holds progress that is not on the drive.
+    /// written, and waits until it is on the drive: true when it wrote,
+    /// false when there was nothing new. For leaving the game, and for
+    /// whenever the answer is needed at once. An error means the game
+    /// holds progress that is not on the drive.
     fn save(&mut self) -> std::io::Result<bool> {
+        // A save already on its way counts when it got there. One that
+        // did not is tried again here, and this try is the answer.
+        let wrote = self.written().is_some_and(|went| went.is_ok());
         let now = self.core.save_ram();
         if now.is_empty() || now == self.saved {
-            return Ok(false);
+            return Ok(wrote);
         }
-        let tmp = self.save_path.with_extension("sav.tmp");
-        std::fs::write(&tmp, &now)?;
-        if self.save_path.exists() {
-            std::fs::copy(&self.save_path, self.save_path.with_extension("sav.bak"))?;
-        }
-        std::fs::rename(&tmp, &self.save_path)?;
+        write_whole(&self.save_path, &now)?;
         self.saved = now;
         Ok(true)
+    }
+
+    /// Waits for a save that is on its way to the drive, and takes in
+    /// how it went. None when no save was on its way.
+    fn written(&mut self) -> Option<std::io::Result<()>> {
+        let (save, went) = self.writing.take()?.end();
+        if went.is_ok() {
+            self.saved = save;
+        }
+        Some(went)
+    }
+
+    /// The same as `save`, for while the game is played: the save is
+    /// written beside the game, which does not wait for the drive. Called
+    /// with `begin` when it is time to write, and at every frame without,
+    /// to hear how a save on its way went. None means nothing to tell
+    /// yet.
+    fn save_beside(&mut self, begin: bool) -> Option<std::io::Result<bool>> {
+        if let Some(writing) = &self.writing {
+            if !writing.is_done() {
+                return None;
+            }
+            return self.written().map(|went| went.map(|()| true));
+        }
+        if !begin {
+            return None;
+        }
+        let now = self.core.save_ram();
+        if now.is_empty() || now == self.saved {
+            return Some(Ok(false));
+        }
+        self.writing = Some(Writing::begin(self.save_path.clone(), now));
+        None
     }
 
     /// True while the game shows a naming screen Omniboy can type into.
@@ -1908,6 +2030,20 @@ impl App {
         self.unsaved.after(s.save(), || can_keep_saves(&saves))
     }
 
+    /// The same while the game is played, without waiting for the drive:
+    /// with `begin` a changed save is sent on its way, and at every frame
+    /// it is heard how one on its way went.
+    fn save_beside(&mut self, begin: bool) {
+        if begin {
+            self.frames_since_save = 0;
+        }
+        let Some(tried) = self.session.as_mut().and_then(|s| s.save_beside(begin)) else {
+            return;
+        };
+        let saves = self.places.data.join("saves");
+        self.unsaved.after(tried, || can_keep_saves(&saves));
+    }
+
     /// Before the running game is left: tries to save it, and holds the
     /// player back once when that fails, with the reason. Leaving the same
     /// way a second time goes through without saving. True means go on.
@@ -2135,9 +2271,7 @@ impl App {
                 let just_saved = self.frames_since_save.is_multiple_of(SAVE_LOOK_FRAMES)
                     && self.unsaved.reason.is_none()
                     && self.session.as_mut().is_some_and(Session::has_just_saved);
-                if just_saved || self.frames_since_save >= AUTOSAVE_FRAMES {
-                    self.save();
-                }
+                self.save_beside(just_saved || self.frames_since_save >= AUTOSAVE_FRAMES);
                 self.played += 1;
                 self.since_start += 1;
                 if self.since_start == GOT_GOING {
@@ -4100,6 +4234,58 @@ mod tests {
             left == 0 || (cfg!(windows) && left == 1),
             "{left} files left"
         );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_save_takes_the_old_ones_place_whole_or_not_at_all() {
+        let dir = std::env::temp_dir().join(format!("omniboy-whole-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let save = dir.join("Game v1.1.sav");
+        let files = || {
+            let mut names: Vec<String> = std::fs::read_dir(&dir)
+                .unwrap()
+                .map(|f| f.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
+        };
+        // The first save: that file and nothing beside it.
+        write_whole(&save, &[1; 8192]).unwrap();
+        assert_eq!(std::fs::read(&save).unwrap(), [1; 8192]);
+        assert_eq!(files(), ["Game v1.1.sav"]);
+        // The next one: the one before is kept once.
+        write_whole(&save, &[2; 8192]).unwrap();
+        write_whole(&save, &[3; 8192]).unwrap();
+        assert_eq!(std::fs::read(&save).unwrap(), [3; 8192]);
+        assert_eq!(
+            std::fs::read(dir.join("Game v1.1.sav.bak")).unwrap(),
+            [2; 8192]
+        );
+        assert_eq!(files(), ["Game v1.1.sav", "Game v1.1.sav.bak"]);
+        // A save that cannot be written beside the old one: an error, and
+        // the old one is as it was.
+        std::fs::create_dir(dir.join("Game v1.1.sav.tmp")).unwrap();
+        assert!(write_whole(&save, &[4; 8192]).is_err());
+        assert_eq!(std::fs::read(&save).unwrap(), [3; 8192]);
+
+        // Written beside the game: it is on the drive by the time the
+        // writing has ended, and the save comes back with how it went.
+        std::fs::remove_dir(dir.join("Game v1.1.sav.tmp")).unwrap();
+        let writing = Writing::begin(save.clone(), vec![5; 8192]);
+        let (written, went) = writing.end();
+        went.unwrap();
+        assert_eq!(written, [5; 8192]);
+        assert_eq!(std::fs::read(&save).unwrap(), [5; 8192]);
+        // Let go of without asking, it is waited for all the same.
+        drop(Writing::begin(save.clone(), vec![6; 8192]));
+        assert_eq!(std::fs::read(&save).unwrap(), [6; 8192]);
+        // One that fails says so.
+        std::fs::create_dir(dir.join("Game v1.1.sav.tmp")).unwrap();
+        let (_, went) = Writing::begin(save.clone(), vec![7; 8192]).end();
+        assert!(went.is_err());
+        assert_eq!(std::fs::read(&save).unwrap(), [6; 8192]);
         std::fs::remove_dir_all(&dir).ok();
     }
 
