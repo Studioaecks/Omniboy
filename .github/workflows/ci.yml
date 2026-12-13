@@ -156,6 +156,66 @@ jobs:
           echo "Dual-screen core: ${OMNIBOY_TEST_DS_CORE:-none}"
           cargo test --test core_loop
 
+      # The core for the 3D handheld draws with the graphics card, and the
+      # build machines have none it can use: Windows offers them OpenGL 1.1,
+      # Linux no screen at all. So that the lending of a graphics card is
+      # run for real, each gets a stand-in that draws OpenGL 4.5 with the
+      # processor, for this one test. None of it goes into the package.
+      #
+      # On Linux that is Mesa as Ubuntu ships it, on a virtual screen.
+      - name: Set up a stand-in graphics driver (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y xvfb libgl1-mesa-dri libglx-mesa0 libegl1 \
+            libx11-6 libx11-xcb1 libxcursor1 libxi6 libxrandr2 libxkbcommon0 libxkbcommon-x11-0
+
+      # On Windows it is the same Mesa as the mesa-dist-win project builds
+      # it: one release, named here and held against its checksum. Nothing
+      # is installed. The test puts the driver's two files beside a copy of
+      # the program, which is how Windows gives a driver to one program
+      # alone.
+      - name: Fetch a stand-in graphics driver (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          MESA_VERSION: "26.2.4"
+          MESA_SHA256: 351fc8c8b695878ffb3eaa044b3ead08672a48b1a045e3c3e3975811df0f6695
+        run: |
+          cd "$RUNNER_TEMP"
+          file="mesa3d-$MESA_VERSION-release-msvc.7z"
+          curl -fsSL --retry 3 -o "$file" \
+            "https://github.com/pal1000/mesa-dist-win/releases/download/$MESA_VERSION/$file"
+          echo "$MESA_SHA256 *$file" | sha256sum --check -
+          7z x -y -omesa "$file" >/dev/null
+          ls mesa mesa/x64
+          mkdir stand-in
+          cp mesa/x64/opengl32.dll mesa/x64/libgallium_wgl.dll stand-in/
+
+      # The test is skipped where it is not asked for, and a skipped test
+      # passes. So the step also looks for the line the trial prints when
+      # the core has drawn with the lent graphics card.
+      - name: Draw in 3D with the stand-in graphics driver
+        if: runner.os != 'macOS'
+        shell: bash
+        env:
+          GALLIUM_DRIVER: llvmpipe
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          here="$(pwd -W 2>/dev/null || pwd)"
+          core="$(ls package/cores/azahar_libretro.* | head -n 1)"
+          export OMNIBOY_TEST_3DS_CORE="$here/$core"
+          test=the_3d_core_draws_with_a_lent_graphics_card
+          if [ "$RUNNER_OS" = Windows ]; then
+            export OMNIBOY_TEST_GL="$(cd "$RUNNER_TEMP/stand-in" && pwd -W)"
+            cargo test --test core_loop "$test" -- --nocapture 2>&1 | tee drawn.txt
+          else
+            export OMNIBOY_TEST_GL=1
+            xvfb-run -a -s "-screen 0 1920x1080x24" \
+              cargo test --test core_loop "$test" -- --nocapture 2>&1 | tee drawn.txt
+          fi
+          grep -q "drawing:  with the graphics card" drawn.txt \
+            || { echo "the 3D drawing test did not run"; exit 1; }
+
       # The guided account setup is run for real here: the runner is an
       # administrator, so the scripts can add and remove a test account.
       - name: Add the Windows account setup to the package

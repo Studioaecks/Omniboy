@@ -2151,6 +2151,11 @@ fn the_3d_core_draws_with_a_lent_graphics_card() {
     let said = String::from_utf8_lossy(&out.stderr);
     let log = std::fs::read_to_string(dir.join("omniboy-data/omniboy.log")).unwrap_or_default();
     let all = format!("{text}\n{said}\n{log}");
+    // A build step looks for the report's "drawing:" line here, to know
+    // that this test was not skipped.
+    to_the_log(&format!(
+        "the core for the 3D handheld with a lent graphics card:\n{all}"
+    ));
     assert!(out.status.success(), "{all}");
     assert!(text.contains("system:   3D dual-screen handheld"), "{all}");
     assert!(
@@ -2175,6 +2180,7 @@ fn the_3d_core_draws_with_a_lent_graphics_card() {
         .unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
     let said = String::from_utf8_lossy(&out.stderr);
+    to_the_log(&format!("and drawn twice as fine:\n{text}\n{said}"));
     assert!(out.status.success(), "{text}\n{said}");
     assert!(
         text.contains("picture:  800 x 960 (2 times the handheld's own size), 3 colours"),
