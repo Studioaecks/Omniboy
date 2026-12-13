@@ -258,6 +258,8 @@ impl Trial {
                     .lines()
                     .rev()
                     .find(|line| line.starts_with("Omniboy was stopped by a fault"))
+                    // A trial has no save to speak of.
+                    .map(|line| line.split(" Omniboy could not save").next().unwrap_or(line))
                     .map(str::to_string)
                     .unwrap_or_else(|| format!("it ended without a word ({status})"));
                 lines.push_str(&line("result", &format!("stops Omniboy: {why}")));

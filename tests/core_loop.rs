@@ -1585,6 +1585,10 @@ fn a_core_that_falls_over_is_named_and_the_trial_goes_on() {
             result.contains("it used memory that is not its own"),
             "{result}"
         );
+        assert!(
+            !result.contains("could not save"),
+            "a trial has no save to speak of: {result}"
+        );
         // Windows can tell which file the fault is in.
         if cfg!(windows) {
             assert!(
