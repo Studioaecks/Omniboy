@@ -1,6 +1,8 @@
 //! What the built program file itself must carry, and what it says when
 //! it cannot start.
 
+mod on_windows;
+
 /// On Windows the program file shows Omniboy's icon in file lists. The
 /// build script puts it there without any tool but the linker, so this
 /// looks for it in the finished file: the smallest size, exactly as the
@@ -92,6 +94,39 @@ fn a_program_started_inside_its_zip_says_to_unpack_it() {
     assert!(said.contains("Unpack the whole zip first"), "{said}");
     assert!(!folder.join("omniboy-data").exists());
     assert!(!folder.join("games").exists());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// The same, as it really happens: double-clicked, Omniboy has nowhere
+/// to print, and says it in a box on the screen. The test reads the box
+/// and presses OK, and Omniboy ends.
+#[test]
+#[cfg(windows)]
+fn double_clicked_inside_its_zip_omniboy_says_so_in_a_box() {
+    use std::io::Write;
+    use std::time::Duration;
+
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = scratch("box");
+    let folder = dir.join("Temp1_omniboy-windows.zip").join("omniboy");
+    let program = program_in(&folder);
+    let started = on_windows::double_click(&program, &[]);
+    let (the_box, words) = started
+        .its_box(Duration::from_secs(60))
+        .expect("a box on the screen");
+    // In the build log, since nobody sits at this screen.
+    let _ = writeln!(std::io::stderr(), "the box Omniboy showed:\n{words}");
+    assert!(words.contains("inside the zip file"), "{words}");
+    assert!(words.contains("Unpack the whole zip first"), "{words}");
+    assert!(words.lines().any(|line| line == "OK"), "{words}");
+    assert_eq!(
+        started.ended(Duration::ZERO),
+        None,
+        "it waits for the player"
+    );
+    started.press(the_box, on_windows::OK);
+    assert_eq!(started.ended(Duration::from_secs(30)), Some(1));
+    assert!(!folder.join("omniboy-data").exists());
     std::fs::remove_dir_all(&dir).ok();
 }
 

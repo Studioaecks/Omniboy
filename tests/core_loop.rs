@@ -7,6 +7,8 @@
 //! The test needs an mGBA libretro core. Point OMNIBOY_TEST_CORE at one to
 //! run it; without that variable the test passes without doing anything.
 
+mod on_windows;
+
 use omniboy::profile::{Profile, Watcher};
 use omniboy::retro::Core;
 use std::path::{Path, PathBuf};
@@ -1655,5 +1657,62 @@ fn a_core_that_falls_over_is_named_and_the_trial_goes_on() {
             assert!(words.contains(&played), "{place}:\n{words}");
         }
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The same fall as a player meets it on Windows: Omniboy was started by
+/// a double-click and has nowhere to print, so the words are in a box on
+/// the screen. The test reads the box and presses OK, and the system ends
+/// Omniboy the way it ends a program that crashed.
+#[test]
+#[cfg(windows)]
+fn double_clicked_a_core_that_falls_over_is_told_in_a_box() {
+    use std::ffi::OsStr;
+    use std::time::Duration;
+
+    let _turn = ONE_CORE.lock().unwrap_or_else(|e| e.into_inner());
+    let built = PathBuf::from(env!("CARGO_BIN_EXE_omniboy"));
+    let dir = std::env::temp_dir().join(format!("omniboy-crash-box-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("games")).unwrap();
+    let program = dir.join(built.file_name().unwrap());
+    std::fs::copy(&built, &program).unwrap();
+    let core = a_core_built_here(&dir, "falls_over_libretro", false);
+    let game = dir.join("games").join("First.gb");
+    std::fs::write(&game, tiny_game()).unwrap();
+
+    let started = on_windows::double_click(
+        &program,
+        &[
+            OsStr::new("--windowed"),
+            OsStr::new("--core"),
+            core.as_os_str(),
+            game.as_os_str(),
+        ],
+    );
+    let (the_box, words) = started
+        .its_box(Duration::from_secs(120))
+        .expect("a box on the screen");
+    to_the_log(&format!("the box Omniboy showed:\n{words}"));
+    assert!(
+        words.contains("Omniboy was stopped by a fault in falls_over_libretro.dll"),
+        "{words}"
+    );
+    assert!(
+        words.contains("while First.gb was played with the core falls_over_libretro.dll"),
+        "{words}"
+    );
+    assert!(words.contains("omniboy-data/omniboy.log"), "{words}");
+    assert_eq!(
+        started.ended(Duration::ZERO),
+        None,
+        "it waits for the player"
+    );
+    started.press(the_box, on_windows::OK);
+    // An access violation, as the system counts it.
+    assert_eq!(started.ended(Duration::from_secs(30)), Some(0xC000_0005));
+    let log = std::fs::read_to_string(dir.join("omniboy-data/omniboy.log")).unwrap_or_default();
+    assert!(log.contains("Omniboy was stopped by a fault in"), "{log}");
+    drop(started);
     let _ = std::fs::remove_dir_all(&dir);
 }

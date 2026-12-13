@@ -44,6 +44,10 @@ x11rb = "0.13.2"
 [dev-dependencies]
 serial2 = "0.2.40"
 
+# The tests start the program as a double-click does, to read its box.
+[target."cfg(windows)".dev-dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_System_Threading", "Win32_Security"] }
+
 [[example]]
 name = "pretend_reader"
 required-features = ["reader"]
