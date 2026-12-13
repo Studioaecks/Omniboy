@@ -3775,6 +3775,29 @@ impl ApplicationHandler for App {
         }
         el.set_control_flow(ControlFlow::WaitUntil(self.next_tick));
     }
+
+    /// The loop is ending. Where Omniboy ended it, the game was saved and
+    /// let go of before. On macOS the system ends it too, and no window
+    /// hears of that: Quit in the menu bar or the Dock (Cmd+Q), and
+    /// signing out. The program is gone right after this, so the game is
+    /// saved and left in good order here, as when the window is closed.
+    /// There is no holding back at this point.
+    fn exiting(&mut self, _el: &ActiveEventLoop) {
+        if self.session.is_none() {
+            return;
+        }
+        let safe = self.save();
+        report!(
+            "Omniboy was told to quit: {}",
+            if safe {
+                "the game is saved"
+            } else {
+                "the game could not be saved"
+            }
+        );
+        started_well(&self.places.data);
+        self.session = None;
+    }
 }
 
 /// The options that only print something and exit.

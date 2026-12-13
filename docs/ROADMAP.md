@@ -101,7 +101,9 @@ Two rules hold for every version:
       wait for a slow drive. Asked to end by the system (sign-out, shutdown),
       Omniboy saves and leaves in good order: on Linux and macOS, and on
       Windows, where the system asks through the window (tried by saying
-      to the window what the system says, not with a real shutdown).
+      to the window what the system says, not with a real shutdown). On
+      a Mac, Quit in the menu bar (Cmd+Q) ends the program without asking
+      its window; the game is saved there too (not tried on a Mac).
 - [x] Saves from earlier days: the save as it stood at the first start
       of a day is set aside, for the last ten days it had changed (not
       yet for games of the 3D handheld). **Earlier saves** in the menu

@@ -195,7 +195,7 @@ as the handheld could. It is sent all the way to the drive, not left
 waiting in the system's memory, before it takes the old save's place,
 and the save before it is kept beside it as a `.bak` file. Signing out or
 shutting down while Omniboy runs also saves the game first, on all three
-systems.
+systems, and so does **Quit** in a Mac's menu bar (Cmd+Q).
 
 If a save cannot be written (a full drive, a folder Omniboy may not
 write in), Omniboy says so above the game, with the reason, from the
