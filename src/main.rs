@@ -14,6 +14,7 @@ mod trial;
 mod trouble;
 
 use anyhow::{Context as _, Result, bail};
+use omniboy::earlier;
 use omniboy::handoff::{self, Mode, account};
 use omniboy::icon;
 use omniboy::library::{self, Match, Platform};
@@ -792,6 +793,21 @@ impl Session {
         // while it loads the game.
         let save_path = bring_save(game, &places.data.join("saves"), dual)
             .context("could not copy the save that is beside the game")?;
+        // And before anything of today touches the save: a copy of it as
+        // it stands, once a day. The dual-screen core's own kind of save
+        // is the one to keep when it has written one.
+        let own = save_path.with_extension("dsv");
+        let stands = if dual && own.is_file() {
+            &own
+        } else {
+            &save_path
+        };
+        match earlier::keep(stands, earlier::today()) {
+            Ok(Some(copy)) => report!("kept the save as it was: {}", copy.display()),
+            Ok(None) => {}
+            // Not a reason to keep the player from the game.
+            Err(e) => report!("could not keep a copy of the save as it was: {e}"),
+        }
         // The dual-screen core reads the game file by itself, so a zipped
         // game is unpacked for it into Omniboy's own folder, once.
         let unpacked = match &inside {
@@ -849,11 +865,11 @@ impl Session {
         })
     }
 
-    /// Writes the battery save if it changed. The previous file is kept
-    /// once as `.bak`, and the new one is written whole before it replaces
-    /// the old, so a crash or power cut cannot leave half a save.
     /// Writes the game's save when it has changed since it was last
-    /// written: true when it wrote, false when there was nothing new. An
+    /// written: true when it wrote, false when there was nothing new. The
+    /// previous file is kept once as `.bak`, and the new one is written
+    /// whole before it replaces the old, so a crash or power cut cannot
+    /// leave half a save. An
     /// error means the game holds progress that is not on the drive.
     fn save(&mut self) -> std::io::Result<bool> {
         let now = self.core.save_ram();

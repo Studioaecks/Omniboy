@@ -179,6 +179,16 @@ start of the game and for as long as it lasts. Leaving such a game is
 held back once: the menu says that it is not saved, and choosing the same
 thing again leaves without saving.
 
+Omniboy also keeps saves from earlier days. The first time a game is
+started on a day, its save as it stands is copied into
+`omniboy-data/saves/earlier` and named after the game and the day, as in
+`Yellow 2026-12-12.sav`. The copies of the last ten days on which the
+save had changed are kept. To go back to one, close Omniboy and put the
+copy in `omniboy-data/saves` under the save's own name (`Yellow.sav`), in
+place of the save that is there. Games of the 3D handheld are not covered
+yet: their core keeps its saves in a folder of its own,
+`omniboy-data/saves/Azahar`.
+
 Sound goes where the system sends it. When that changes in the middle
 of a game (headphones plugged in or pulled out, a headset connecting),
 Omniboy opens the new output by itself.
@@ -429,6 +439,7 @@ the other with `--reader /dev/pts/4`.
 | Handoff | `src/handoff.rs` | Gives the screen to the real system and notices when the player is back. |
 | Typing | `src/typing.rs` | Enters names typed on the real keyboard into the game's naming screen. |
 | Program | `src/main.rs`, `src/ui.rs`, `src/audio.rs` | Window, timing, input, menu, sound. |
+| Earlier saves | `src/earlier.rs` | Sets a game's save aside once a day before the game is started, and keeps the last ten. |
 | Trouble | `src/trouble.rs` | Says what stopped Omniboy: in the log, on the terminal, and on Windows in a box when there is no terminal. |
 | Icon | `src/icon.rs`, `build.rs` | Omniboy's icon, drawn in code. The window shows it, and on Windows the build puts it into the program file. |
 

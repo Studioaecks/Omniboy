@@ -84,6 +84,9 @@ Two rules hold for every version:
       where it used to do nothing (not yet seen on a Windows screen).
 - [x] A save that cannot be written is told to the player, above the game
       and before the game is left.
+- [x] Saves from earlier days: the save as it stood at the first start
+      of a day is set aside, for the last ten days it had changed (not
+      yet for games of the 3D handheld).
 - [x] Sound follows the system when it changes where sound goes
       (headphones in or out), which used to leave the game silent on
       Windows (not yet tried with a real change of device).

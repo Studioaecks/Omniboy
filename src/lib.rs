@@ -1,5 +1,6 @@
 //! Omniboy: your game is the front door to your computer.
 
+pub mod earlier;
 pub mod handoff;
 pub mod icon;
 pub mod library;

@@ -1216,18 +1216,14 @@ fn the_program_plays_in_its_window_and_closes_by_itself() {
     std::fs::create_dir_all(dir.join("games")).unwrap();
     let program = dir.join(built.file_name().unwrap());
     std::fs::copy(&built, &program).unwrap();
-    for (env, name, game) in games {
-        let Some(core_path) = std::env::var_os(env).map(PathBuf::from) else {
-            eprintln!("{env} is not set, skipping {name}");
-            continue;
-        };
+    // Plays a game for 90 frames and returns what Omniboy said.
+    let play = |core_path: &Path, name: &str| {
         let file = dir.join("games").join(name);
-        std::fs::write(&file, game).unwrap();
         let said = dir.join("said.txt");
         let mut child = Command::new(&program)
             .arg("--windowed")
             .arg("--core")
-            .arg(&core_path)
+            .arg(core_path)
             .arg(&file)
             .args(["--frames", "90"])
             .stdout(Stdio::null())
@@ -1254,14 +1250,47 @@ fn the_program_plays_in_its_window_and_closes_by_itself() {
         let ended = ended.unwrap_or_else(|| panic!("{name}: Omniboy did not close by itself"));
         assert!(ended.success(), "{name}: {ended:?}\n{said}");
         assert!(said.contains("played 90 frames as asked"), "{name}\n{said}");
+        said
+    };
+    for (env, name, game) in games {
+        let Some(core_path) = std::env::var_os(env).map(PathBuf::from) else {
+            eprintln!("{env} is not set, skipping {name}");
+            continue;
+        };
+        std::fs::write(dir.join("games").join(name), game).unwrap();
+        play(&core_path, name);
     }
-    if std::env::var_os("OMNIBOY_TEST_CORE").is_some() {
+    if let Some(core_path) = std::env::var_os("OMNIBOY_TEST_CORE").map(PathBuf::from) {
         // The game with a clock was saved as Omniboy closed, and is the
         // game to start with next time.
-        let save = std::fs::read(dir.join("omniboy-data/saves/Clock.sav")).expect("the save");
+        let saves = dir.join("omniboy-data/saves");
+        let save = std::fs::read(saves.join("Clock.sav")).expect("the save");
         assert_eq!(save.len(), 0x8000 + 48, "save memory plus the clock");
         let settings = std::fs::read_to_string(dir.join("omniboy-data/config.toml")).unwrap();
         assert!(settings.contains("Clock.gb"), "{settings}");
+        // It had no save when it was first started, so none was set
+        // aside. Started again, the save it now has is kept as it stands
+        // before the game goes on with it.
+        let earlier = saves.join(omniboy::earlier::FOLDER);
+        assert!(!earlier.exists(), "nothing to keep the first time");
+        let said = play(&core_path, "Clock.gb");
+        assert!(said.contains("kept the save as it was"), "{said}");
+        let kept: Vec<PathBuf> = std::fs::read_dir(&earlier)
+            .expect("the folder of earlier saves")
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        let name = kept[0].file_name().unwrap().to_string_lossy().into_owned();
+        // Named after the game and the day: "Clock 2026-12-12.sav".
+        assert!(
+            name.starts_with("Clock 20") && name.ends_with(".sav"),
+            "{name}"
+        );
+        assert_eq!(name.len(), "Clock 2026-12-12.sav".len(), "{name}");
+        assert!(
+            std::fs::read(&kept[0]).unwrap() == save,
+            "the save of the first run"
+        );
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
