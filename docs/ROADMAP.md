@@ -106,6 +106,10 @@ Two rules hold for every version:
 - [x] Sound follows the system when it changes where sound goes
       (headphones in or out), which used to leave the game silent on
       Windows (not yet tried with a real change of device).
+- [x] A volume of Omniboy's own in the menu, kept between sessions.
+      Where the game is the way into the computer, the keyboard's volume
+      keys turn it, since no desktop is there to answer them (seen on a
+      virtual screen; no person has heard it yet).
 - [x] Games and folders named in any language and alphabet (tried on the
       Windows build machine with all three packaged cores).
 - [x] `omniboy GAME --frames N` plays a game by itself in the window and

@@ -191,7 +191,36 @@ struct Config {
     /// More folders whose games are listed on the start screen.
     #[serde(default)]
     folders: Vec<PathBuf>,
+    /// Omniboy's own volume, from 0 (silent) to 10 (as loud as the system
+    /// is set). Not there until the player has changed it.
+    volume: Option<u8>,
 }
+
+/// The loudest step of the volume, also without sound built in.
+#[cfg(feature = "audio")]
+const LOUDEST: u8 = audio::LOUDEST;
+#[cfg(not(feature = "audio"))]
+const LOUDEST: u8 = 10;
+
+impl Config {
+    /// The step the volume is at.
+    fn volume(&self) -> u8 {
+        self.volume.unwrap_or(LOUDEST).min(LOUDEST)
+    }
+}
+
+/// The volume one step up or down from `step`, within what there is.
+fn turned(step: u8, up: bool) -> u8 {
+    if up {
+        step.saturating_add(1).min(LOUDEST)
+    } else {
+        step.min(LOUDEST).saturating_sub(1)
+    }
+}
+
+/// For how many frames the volume is shown over the game after one of the
+/// keyboard's volume keys was pressed.
+const VOLUME_SHOWN: u32 = 90;
 
 /// The start screen's words when there is no game to list. Each fits the
 /// window Omniboy opens with `--windowed`, 40 letters wide.
@@ -1250,6 +1279,8 @@ enum Item {
     Teach,
     /// Start the game again from its save of an earlier day.
     Earlier,
+    /// Omniboy's own volume, turned with left and right.
+    Volume,
 }
 
 impl Item {
@@ -1264,6 +1295,7 @@ impl Item {
             Item::RestoreDesktop => "Start in the desktop",
             Item::Teach => "Teach the PC",
             Item::Earlier => "Earlier saves",
+            Item::Volume => "Volume",
         }
     }
 
@@ -1309,6 +1341,9 @@ fn menu_items(as_desktop: bool, teachable: bool, earlier: bool) -> Vec<Item> {
     }
     if earlier {
         items.push(Item::Earlier);
+    }
+    if cfg!(feature = "audio") {
+        items.push(Item::Volume);
     }
     items.push(if as_desktop {
         Item::SignOut
@@ -1442,6 +1477,10 @@ struct App {
     gamepads: Option<gamepad::Gamepads>,
     /// True when this account signs in to Omniboy instead of a desktop.
     as_desktop: bool,
+    /// The sound is off for now, by the keyboard's mute key.
+    sound_off: bool,
+    /// Frames for which the volume is still shown over the game.
+    volume_shown: u32,
     /// Ctrl and Shift as held right now, for the way out of a game account.
     ctrl: bool,
     shift: bool,
@@ -1499,7 +1538,7 @@ impl App {
             Ok(session) => {
                 #[cfg(feature = "audio")]
                 {
-                    self.audio = audio::Audio::open(session.core.sample_rate)
+                    self.audio = audio::Audio::open(session.core.sample_rate, self.loudness())
                         .map_err(|e| report!("no sound: {e}"))
                         .ok();
                     self.sound_retry = audio::Retry::new(Instant::now());
@@ -1719,6 +1758,54 @@ impl App {
         }
     }
 
+    /// How loud the game is played right now, from 0 to 1.
+    #[cfg(feature = "audio")]
+    fn loudness(&self) -> f32 {
+        if self.sound_off {
+            0.0
+        } else {
+            audio::loudness(self.config.volume())
+        }
+    }
+
+    /// Sets Omniboy's volume to `step` and keeps it for the next time.
+    /// Outside the game, where nothing else is to be heard, a short note
+    /// lets the player hear how loud that is.
+    fn set_volume(&mut self, step: u8) {
+        let step = step.min(LOUDEST);
+        self.sound_off = false;
+        if self.config.volume != Some(step) {
+            self.config.volume = Some(step);
+            self.places.save_config(&self.config);
+        }
+        #[cfg(feature = "audio")]
+        if let Some(a) = &self.audio {
+            a.set_loudness(self.loudness());
+            if !matches!(self.screen, Screen::Playing) {
+                a.sound_the_note();
+            }
+        }
+    }
+
+    /// One of the keyboard's volume keys, which nothing else answers when
+    /// Omniboy is all this account signs in to. True when the key was one.
+    fn volume_key(&mut self, code: KeyCode) -> bool {
+        match code {
+            KeyCode::AudioVolumeUp => self.set_volume(turned(self.config.volume(), true)),
+            KeyCode::AudioVolumeDown => self.set_volume(turned(self.config.volume(), false)),
+            KeyCode::AudioVolumeMute => {
+                self.sound_off = !self.sound_off;
+                #[cfg(feature = "audio")]
+                if let Some(a) = &self.audio {
+                    a.set_loudness(self.loudness());
+                }
+            }
+            _ => return false,
+        }
+        self.volume_shown = VOLUME_SHOWN;
+        true
+    }
+
     /// Sound that has stopped, or never started, is opened again while a
     /// game is played: headphones plugged in or pulled out end the output
     /// on Windows, a screen with speakers is switched off, a headset is
@@ -1734,10 +1821,10 @@ impl App {
             self.sound_retry = audio::Retry::new(Instant::now());
             // At once: the system has usually chosen the new output by
             // the time it ends the old one.
-            self.audio = audio::Audio::open(s.core.sample_rate).ok();
+            self.audio = audio::Audio::open(s.core.sample_rate, self.loudness()).ok();
         }
         if self.audio.is_none() && self.sound_retry.due(Instant::now()) {
-            self.audio = audio::Audio::open(s.core.sample_rate).ok();
+            self.audio = audio::Audio::open(s.core.sample_rate, self.loudness()).ok();
             if self.audio.is_some() {
                 report!("sound is back");
             }
@@ -1762,6 +1849,7 @@ impl App {
         if matches!(self.screen, Screen::Playing) {
             self.mend_sound();
         }
+        self.volume_shown = self.volume_shown.saturating_sub(1);
         match self.screen {
             Screen::NeedGame => {
                 self.picked_for = match self.picked_for {
@@ -2042,6 +2130,8 @@ impl App {
                 };
                 return;
             }
+            // Turned with left and right; choosing it does nothing.
+            Item::Volume => return,
         };
         self.screen = match item {
             Item::Back | Item::Teach => Screen::Playing,
@@ -2296,6 +2386,12 @@ impl App {
                 }
                 Err(e) => self.note = Some(format!("Could not change the setting: {e}")),
             }
+            return;
+        }
+        // With no desktop around Omniboy, nothing else answers the
+        // keyboard's volume keys. With one, the system does, and Omniboy
+        // leaves them to it.
+        if self.as_desktop && cfg!(feature = "audio") && pressed && self.volume_key(code) {
             return;
         }
         if matches!(self.screen, Screen::Twice) {
@@ -2592,6 +2688,14 @@ impl App {
                         selected,
                         confirm: None,
                     };
+                } else if items.get(selected) == Some(&Item::Volume)
+                    && matches!(
+                        code,
+                        KeyCode::ArrowLeft | KeyCode::KeyA | KeyCode::ArrowRight | KeyCode::KeyD
+                    )
+                {
+                    let up = matches!(code, KeyCode::ArrowRight | KeyCode::KeyD);
+                    self.set_volume(turned(self.config.volume(), up));
                 } else if accept {
                     let item = items[selected.min(items.len() - 1)];
                     if item.question().is_some() {
@@ -2778,6 +2882,15 @@ impl App {
                             c.text(bx + 4 * line / 2, y, scale, colour, ">");
                         }
                         c.text(bx + 4 * line, y, scale, colour, item.label());
+                        if *item == Item::Volume {
+                            let x = bx + 4 * line + (item.label().len() as i32 + 1) * 8 * scale;
+                            let step = if self.sound_off {
+                                0
+                            } else {
+                                self.config.volume()
+                            };
+                            volume_bar(&mut c, x, y, scale, colour, step);
+                        }
                     }
                 }
             }
@@ -2872,6 +2985,26 @@ impl App {
             c.text_centred(line / 2, scale, ui::YELLOW, SAVE_TROUBLE);
             c.text_centred(3 * line / 2, scale, ui::YELLOW, &fit(reason, max - 2));
         }
+        if self.volume_shown > 0 && !matches!(self.screen, Screen::Menu { .. }) {
+            // Along the bottom, where neither a lesson nor a warning is.
+            let words = if self.sound_off {
+                "Sound off"
+            } else {
+                "Volume"
+            };
+            let wide = (words.len() as i32 + 1 + i32::from(LOUDEST)) * 8 * scale;
+            let x = (c.width as i32 - wide) / 2;
+            let y = c.height as i32 - 2 * line;
+            c.rect(x - line, y - line / 2, wide + 2 * line, 2 * line, ui::INK);
+            c.text(x, y, scale, ui::YELLOW, words);
+            let step = if self.sound_off {
+                0
+            } else {
+                self.config.volume()
+            };
+            let bar = x + (words.len() as i32 + 1) * 8 * scale;
+            volume_bar(&mut c, bar, y, scale, ui::YELLOW, step);
+        }
         if let Some(note) = &self.note
             && matches!(self.screen, Screen::NeedGame | Screen::Menu { .. })
         {
@@ -2887,6 +3020,22 @@ impl App {
         }
         buffer.present().map_err(|e| anyhow::anyhow!("{e}"))?;
         Ok(())
+    }
+}
+
+/// Draws the volume as a row of blocks, one for each step: the steps it
+/// is turned up to in `colour`, the rest dim.
+fn volume_bar(c: &mut ui::Canvas, x: i32, y: i32, scale: i32, colour: u32, step: u8) {
+    for i in 0..LOUDEST {
+        let colour = if i < step { colour } else { ui::SHADE };
+        let (top, height) = if i < step { (0, 7) } else { (5, 2) };
+        c.rect(
+            x + i32::from(i) * 8 * scale,
+            y + top * scale,
+            6 * scale,
+            height * scale,
+            colour,
+        );
     }
 }
 
@@ -3310,6 +3459,8 @@ fn run() -> Result<()> {
         #[cfg(feature = "gamepad")]
         gamepads: gamepad::Gamepads::open(),
         as_desktop,
+        sound_off: false,
+        volume_shown: 0,
         earlier: Vec::new(),
         zips,
         lesson: None,
@@ -3873,12 +4024,18 @@ mod menu_tests {
 
     #[test]
     fn menu_fits_the_situation() {
-        let normal = menu_items(false, false, false);
+        // The volume is in every menu of an Omniboy that makes sound.
+        let without_volume = |items: Vec<Item>| -> Vec<Item> {
+            let sounds = cfg!(feature = "audio");
+            assert_eq!(items.contains(&Item::Volume), sounds, "{items:?}");
+            items.into_iter().filter(|i| *i != Item::Volume).collect()
+        };
+        let normal = without_volume(menu_items(false, false, false));
         assert_eq!(
             &normal[..4],
             [Item::Back, Item::ChangeGame, Item::Quit, Item::PowerOff]
         );
-        let desktop = menu_items(true, false, false);
+        let desktop = without_volume(menu_items(true, false, false));
         assert_eq!(
             &desktop[..4],
             [Item::Back, Item::ChangeGame, Item::SignOut, Item::PowerOff]
@@ -3890,14 +4047,52 @@ mod menu_tests {
             "quitting would leave an empty screen"
         );
         // Earlier saves are offered for a game that has some, and the
-        // fullest menu still fits its box of ten lines.
+        // fullest menu still fits a box of twelve lines, which is as
+        // tall as the list of earlier saves.
         assert!(!normal.contains(&Item::Earlier));
         let fullest = menu_items(false, true, true);
         assert_eq!(
             &fullest[..4],
             [Item::Back, Item::ChangeGame, Item::Teach, Item::Earlier]
         );
-        assert!(fullest.len() <= 7, "{fullest:?}");
+        assert!(fullest.len() <= 8, "{fullest:?}");
+        // The volume comes before the entries that leave the game.
+        if let Some(at) = fullest.iter().position(|i| *i == Item::Volume) {
+            assert_eq!(fullest[at + 1], Item::Quit);
+        }
+    }
+
+    #[test]
+    fn the_volume_is_turned_a_step_at_a_time_and_kept() {
+        // Up and down by one, and no further than there are steps.
+        assert_eq!(turned(4, true), 5);
+        assert_eq!(turned(4, false), 3);
+        assert_eq!(turned(LOUDEST, true), LOUDEST);
+        assert_eq!(turned(0, false), 0);
+        assert_eq!(turned(200, false), LOUDEST - 1);
+        let mut step = 0;
+        for _ in 0..30 {
+            step = turned(step, true);
+        }
+        assert_eq!(step, LOUDEST);
+
+        // Never set: as loud as it goes, and nothing about it is written
+        // into the settings file.
+        let config = Config::default();
+        assert_eq!(config.volume(), LOUDEST);
+        assert!(!toml::to_string(&config).unwrap().contains("volume"));
+        // Set: kept in the settings file and read back.
+        let config = Config {
+            volume: Some(3),
+            ..Config::default()
+        };
+        let text = toml::to_string(&config).unwrap();
+        assert!(text.contains("volume = 3"), "{text}");
+        let back: Config = toml::from_str(&text).unwrap();
+        assert_eq!(back.volume(), 3);
+        // A number written by hand that is no step counts as the loudest.
+        let odd: Config = toml::from_str("volume = 40").unwrap();
+        assert_eq!(odd.volume(), LOUDEST);
     }
 
     #[test]
@@ -3912,6 +4107,7 @@ mod menu_tests {
             Item::RestoreDesktop,
             Item::Teach,
             Item::Earlier,
+            Item::Volume,
         ] {
             assert!(item.label().len() <= 22, "{}", item.label());
             for line in item.question().into_iter().flatten() {

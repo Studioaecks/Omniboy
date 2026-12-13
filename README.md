@@ -214,6 +214,15 @@ Sound goes where the system sends it. When that changes in the middle
 of a game (headphones plugged in or pulled out, a headset connecting),
 Omniboy opens the new output by itself.
 
+Omniboy has a volume of its own: **Volume** in the Omniboy menu (Esc),
+turned with left and right, in ten steps from silent up to as loud as
+the system is set. A short note lets you hear each step, and the volume
+is kept for the next time. Where the game is the way into the computer
+there is no desktop to turn the sound down with, and the keyboard's
+volume keys may do nothing by themselves, so there Omniboy answers them:
+louder, quieter and sound off, shown along the bottom for a moment. On a
+normal desktop those keys are left to the system.
+
 One Omniboy at a time plays from a folder. Two would write over each
 other's saves: the one waiting behind your desktop, say, and a second one
 started because the first seemed gone. A second one says so and starts no
@@ -227,7 +236,8 @@ game.
 | X / Y | X / Y, in dual-screen and 3D games |
 | Q / E | L / R shoulder buttons |
 | Left Shift / Right Shift | Select / Start |
-| Esc | Omniboy menu: back to game, change game, earlier saves, save and quit, power off |
+| Esc | Omniboy menu: back to game, change game, earlier saves, volume, save and quit, power off |
+| Volume keys | Omniboy's own volume, where the game is the way into the computer |
 | F11 | Fullscreen on or off |
 | Left click / right click | A / B |
 | Hold left button and drag | Move in the direction you drag |
