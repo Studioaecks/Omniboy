@@ -1845,6 +1845,139 @@ fn the_program_goes_through_its_menu_by_itself() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A game whose save cannot be written is not left without a word. The
+/// program presses the keys itself: Change game is held back once with
+/// the reason, chosen again it leaves, and the save that was on the drive
+/// before is still there, whole. Once the trouble is gone the game goes
+/// on from that save and writes its next one.
+///
+/// Needs a screen, and OMNIBOY_TEST_CORE.
+#[test]
+fn a_game_that_cannot_be_saved_is_left_only_when_chosen_twice() {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let _turn = ONE_CORE.lock().unwrap_or_else(|e| e.into_inner());
+    let screen = ["DISPLAY", "WAYLAND_DISPLAY"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some());
+    if cfg!(target_os = "linux") && !screen {
+        eprintln!("there is no screen to open a window on, skipping");
+        return;
+    }
+    let Some(core_path) = std::env::var_os("OMNIBOY_TEST_CORE").map(PathBuf::from) else {
+        eprintln!("OMNIBOY_TEST_CORE is not set, skipping");
+        return;
+    };
+    let built = PathBuf::from(env!("CARGO_BIN_EXE_omniboy"));
+    let dir = std::env::temp_dir().join(format!("omniboy-unsaved-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("games")).unwrap();
+    let program = dir.join(built.file_name().unwrap());
+    std::fs::copy(&built, &program).unwrap();
+    // The game counts its starts in the first byte of its save.
+    std::fs::write(dir.join("games/Saver.gb"), tiny_saving_game()).unwrap();
+    // Plays the game for so many frames, pressing the keys meanwhile.
+    // Returns whether Omniboy ended well, and what it said.
+    let play = |frames: &str, keys: &str| {
+        let said = dir.join("said.txt");
+        let mut run = Command::new(&program);
+        run.arg("--windowed")
+            .arg("--core")
+            .arg(&core_path)
+            .arg(dir.join("games/Saver.gb"))
+            .args(["--frames", frames]);
+        if !keys.is_empty() {
+            run.args(["--keys", keys]);
+        }
+        let mut child = run
+            .stdout(Stdio::null())
+            .stderr(std::fs::File::create(&said).unwrap())
+            .spawn()
+            .unwrap();
+        let begun = Instant::now();
+        let ended = loop {
+            match child.try_wait().unwrap() {
+                Some(status) => break Some(status),
+                None if begun.elapsed() > Duration::from_secs(240) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+                None => std::thread::sleep(Duration::from_millis(100)),
+            }
+        };
+        let said = std::fs::read_to_string(&said).unwrap_or_default();
+        to_the_log(&format!(
+            "with the keys [{keys}] Omniboy ran for {:.1} s, ended {ended:?}, and said:\n{said}",
+            begun.elapsed().as_secs_f64()
+        ));
+        let ended = ended.unwrap_or_else(|| panic!("[{keys}]: Omniboy did not close by itself"));
+        (ended.success(), said)
+    };
+    let saves = dir.join("omniboy-data/saves");
+    let save_file = saves.join("Saver.sav");
+    let save = || std::fs::read(&save_file).expect("the game's save");
+
+    // A first run in good order: the game's first save. (Memory that
+    // was never written is all ones, and the game has counted one up.)
+    let (well, said) = play("120", "");
+    assert!(well, "{said}");
+    let first = save();
+    assert_eq!(first.len(), 0x2000, "8 KB of save memory");
+    assert_eq!(first[0], 0, "{said}");
+    assert!(!said.contains("cannot be written"), "{said}");
+
+    // Now the save cannot be written: where Omniboy writes the new one
+    // before it takes the old one's place, there is a folder. (The saves
+    // folder itself still takes a file, so nothing is wrong at the
+    // start.) Change game is the menu's second entry. Chosen, the menu
+    // stays; chosen again, the list of games comes, where Enter starts
+    // the same game again, to play out the frames.
+    let in_the_way = saves.join("Saver.sav.tmp");
+    std::fs::create_dir(&in_the_way).unwrap();
+    let (well, said) = play("400", "Escape,Down,Enter,Enter,Enter");
+    let told = said.matches("the game's save cannot be written").count();
+    // Said when the save was first refused and once more for the game
+    // started again, not at every try.
+    assert!((1..=2).contains(&told), "{said}");
+    assert_eq!(
+        said.matches("the game is not left yet: Not saved: ")
+            .count(),
+        1,
+        "{said}"
+    );
+    assert!(
+        said.contains("Choose it again to leave without saving."),
+        "{said}"
+    );
+    assert_eq!(
+        said.matches("the game is left without its save").count(),
+        1,
+        "{said}"
+    );
+    // The run says at its end that the save is not on the drive, and
+    // ends as a failure: a script that plays a game hears of it too.
+    assert!(
+        said.contains("played 400 frames as asked, closing (the save could not be written)"),
+        "{said}"
+    );
+    assert!(!well, "{said}");
+    // The save of the first run is as it was, all of it.
+    assert!(save() == first, "{said}");
+
+    // The trouble is gone: the game goes on from the save that was
+    // kept, and its next save is written.
+    std::fs::remove_dir(&in_the_way).unwrap();
+    let (well, said) = play("120", "");
+    assert!(well, "{said}");
+    assert!(!said.contains("cannot be written"), "{said}");
+    let next = save();
+    assert_eq!(next[0], 1, "{said}");
+    assert!(next[1..] == first[1..], "{said}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// When a game's screen says "saved", the player may switch the computer
 /// off: the save has to be on the drive about then, not up to ten seconds
 /// later. And where the system can ask a program to end (the account is

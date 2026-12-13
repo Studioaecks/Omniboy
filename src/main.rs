@@ -1914,8 +1914,13 @@ impl App {
     fn may_leave(&mut self, by: Item) -> bool {
         let safe = self.save();
         let Err(words) = self.unsaved.leave(safe, by) else {
+            if !safe {
+                // For whoever reads the log after a save went missing.
+                report!("the game is left without its save, as chosen a second time");
+            }
             return true;
         };
+        report!("the game is not left yet: {words}");
         self.note = Some(words);
         self.silence();
         let selected = self.menu().iter().position(|item| *item == by).unwrap_or(0);
