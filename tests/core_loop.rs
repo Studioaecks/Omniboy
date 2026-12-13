@@ -221,6 +221,33 @@ fn tiny_clock_game() -> Vec<u8> {
     rom
 }
 
+/// A Game Boy program on a cartridge with a battery: each time it is
+/// started it adds one to the first byte of its save memory, then idles.
+/// So its save is another one after every start.
+fn tiny_saving_game() -> Vec<u8> {
+    let mut rom = vec![0u8; 0x8000];
+    rom[0x100..0x104].copy_from_slice(&[0x00, 0xC3, 0x50, 0x01]);
+    rom[0x104..0x108].copy_from_slice(&[0xCE, 0xED, 0x66, 0x66]);
+    rom[0x134..0x13B].copy_from_slice(b"OMNIBOY");
+    rom[0x147] = 0x03; // memory and battery
+    rom[0x149] = 0x02; // 8 KB of save memory
+    let program: &[u8] = &[
+        0xF3, //             di
+        0x3E, 0x0A, //       ld a, 0x0A
+        0xEA, 0x00, 0x00, // ld [0x0000], a  ; open the cartridge memory
+        0xFA, 0x00, 0xA0, // ld a, [0xA000]
+        0x3C, //             inc a
+        0xEA, 0x00, 0xA0, // ld [0xA000], a
+        0x18, 0xFE, //       jr -2
+    ];
+    rom[0x150..0x150 + program.len()].copy_from_slice(program);
+    let sum = rom[0x134..0x14D]
+        .iter()
+        .fold(0u8, |x, &b| x.wrapping_sub(b).wrapping_sub(1));
+    rom[0x14D] = sum;
+    rom
+}
+
 #[test]
 fn the_cartridge_clock_travels_with_the_save() {
     let _turn = ONE_CORE.lock().unwrap_or_else(|e| e.into_inner());
@@ -1496,6 +1523,156 @@ fn the_program_plays_in_its_window_and_closes_by_itself() {
             "the save of the first run"
         );
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The menu, the list of earlier saves and the game list, gone through on
+/// a real screen with nobody at the controls: `--keys` has Omniboy press
+/// the keys itself while `--frames` plays the game. The volume is turned
+/// down and kept, the game is started again from the save of an earlier
+/// day while the save of now is set aside, and another game is picked
+/// from the list.
+///
+/// Needs a screen, and OMNIBOY_TEST_CORE.
+#[test]
+fn the_program_goes_through_its_menu_by_itself() {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let _turn = ONE_CORE.lock().unwrap_or_else(|e| e.into_inner());
+    let screen = ["DISPLAY", "WAYLAND_DISPLAY"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some());
+    if cfg!(target_os = "linux") && !screen {
+        eprintln!("there is no screen to open a window on, skipping");
+        return;
+    }
+    let Some(core_path) = std::env::var_os("OMNIBOY_TEST_CORE").map(PathBuf::from) else {
+        eprintln!("OMNIBOY_TEST_CORE is not set, skipping");
+        return;
+    };
+    let built = PathBuf::from(env!("CARGO_BIN_EXE_omniboy"));
+    let dir = std::env::temp_dir().join(format!("omniboy-keys-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("games")).unwrap();
+    let program = dir.join(built.file_name().unwrap());
+    std::fs::copy(&built, &program).unwrap();
+    // Two games on the shelf. The one played counts its starts in the
+    // first byte of its save and leaves the rest as it found it.
+    std::fs::write(dir.join("games/Saver.gb"), tiny_saving_game()).unwrap();
+    std::fs::write(dir.join("games/Other.gb"), tiny_clock_game()).unwrap();
+    // Plays Saver.gb for so many frames, pressing the keys meanwhile, and
+    // returns what Omniboy said.
+    let play = |frames: &str, keys: &str| {
+        let said = dir.join("said.txt");
+        let mut child = Command::new(&program)
+            .arg("--windowed")
+            .arg("--core")
+            .arg(&core_path)
+            .arg(dir.join("games/Saver.gb"))
+            .args(["--frames", frames, "--keys", keys])
+            .stdout(Stdio::null())
+            .stderr(std::fs::File::create(&said).unwrap())
+            .spawn()
+            .unwrap();
+        let begun = Instant::now();
+        let ended = loop {
+            match child.try_wait().unwrap() {
+                Some(status) => break Some(status),
+                None if begun.elapsed() > Duration::from_secs(240) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+                None => std::thread::sleep(Duration::from_millis(100)),
+            }
+        };
+        let said = std::fs::read_to_string(&said).unwrap_or_default();
+        to_the_log(&format!(
+            "with the keys {keys} Omniboy ran for {:.1} s, ended {ended:?}, and said:\n{said}",
+            begun.elapsed().as_secs_f64()
+        ));
+        let ended = ended.unwrap_or_else(|| panic!("{keys}: Omniboy did not close by itself"));
+        assert!(ended.success(), "{keys}: {ended:?}\n{said}");
+        assert!(
+            said.contains(&format!("played {frames} frames as asked")),
+            "{keys}\n{said}"
+        );
+        said
+    };
+    let data = dir.join("omniboy-data");
+    let settings = || std::fs::read_to_string(data.join("config.toml")).unwrap();
+
+    // The volume. The menu of a game Omniboy knows no PC in, with no
+    // earlier saves: Back to game, Change game, Teach the PC, Volume.
+    // Three steps down from the loudest, and back to the game.
+    // (An Omniboy built without sound has no such entry, and the keys
+    // do nothing there.)
+    let sounds = cfg!(feature = "audio");
+    play("200", "Escape,Down,Down,Down,Left,Left,Left,Backspace");
+    assert_eq!(settings().contains("volume = 7"), sounds, "{}", settings());
+
+    // An earlier save. The game has a save from that first run. It is
+    // marked as today's, and a copy marked otherwise is put among the
+    // earlier saves under a day long past.
+    let save_file = data.join("saves/Saver.sav");
+    let save = std::fs::read(&save_file).expect("the save of the first run");
+    assert_eq!(save.len(), 0x2000, "8 KB of save memory");
+    let earlier = data.join("saves").join(omniboy::earlier::FOLDER);
+    std::fs::create_dir_all(&earlier).unwrap();
+    std::fs::write(&save_file, vec![0x11u8; 0x2000]).unwrap();
+    std::fs::write(earlier.join("Saver 2026-01-02.sav"), vec![0x22u8; 0x2000]).unwrap();
+    // Now the menu has Earlier saves after Teach the PC. Its list has
+    // today's save first (set aside as the game started) and then the
+    // old day: one down, Enter to pick it, Enter to say yes.
+    let said = play("300", "Escape,Down,Down,Down,Enter,Down,Enter,Enter");
+    assert!(said.contains("kept the save as it was"), "{said}");
+    assert!(said.contains("went back to the save kept as"), "{said}");
+    // The game went on from the old day's save: started once more from
+    // it, it has counted one up from 0x22.
+    let now = std::fs::read(&save_file).unwrap();
+    assert_eq!(now[0], 0x23, "{said}");
+    assert!(now[1..].iter().all(|&b| b == 0x22), "{said}");
+    // The save that was left behind is set aside: today's, which the
+    // game had counted one up in.
+    let before = std::fs::read(earlier.join("Saver before going back.sav"))
+        .expect("the save from before going back");
+    assert_eq!(before[0], 0x12, "{said}");
+    assert!(before[1..].iter().all(|&b| b == 0x11));
+    // And so is the one the game was started with today.
+    let kept = std::fs::read_dir(&earlier).unwrap().count();
+    assert_eq!(kept, 3, "the old day, today, and before going back");
+    assert_eq!(settings().contains("volume = 7"), sounds, "{}", settings());
+
+    // Another game. Change game is the second entry; the list goes by
+    // the alphabet with the game played last picked, so the other one
+    // is the one above it.
+    let said = play("200", "Escape,Down,Enter,Up,Enter");
+    let last = settings()
+        .lines()
+        .find(|line| line.starts_with("game = "))
+        .map(str::to_string)
+        .unwrap_or_default();
+    assert!(last.contains("Other.gb"), "{last}\n{said}");
+    assert!(data.join("saves/Other.sav").is_file(), "{said}");
+    // Left in good order each time.
+    assert!(!data.join("starting.txt").exists());
+
+    // Keys that leave Omniboy outside the game, where the run cannot
+    // come to its end, are given up after ten seconds, as a failure.
+    let stuck = Command::new(&program)
+        .arg("--windowed")
+        .arg("--core")
+        .arg(&core_path)
+        .arg(dir.join("games/Saver.gb"))
+        .args(["--frames", "100000", "--keys", "Escape"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&stuck.stderr);
+    assert!(!stuck.status.success(), "{said}");
+    assert!(said.contains("left Omniboy outside the game"), "{said}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

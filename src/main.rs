@@ -105,6 +105,13 @@ Usage: omniboy [GAME FILE] [OPTIONS]
                        --try: play that many frames in the window with
                        nobody at the controls, then save and close. A
                        check of the window, the sound and the save.
+  --keys KEYS          With a GAME FILE and --frames: press these keys
+                       meanwhile, one after another, as a check of the
+                       menu and the lists. KEYS is one word with commas
+                       between the keys: Escape Enter Backspace Up Down
+                       Left Right PageUp PageDown Home End. Nothing that
+                       reaches beyond Omniboy (power off, sign out, the
+                       account's desktop) is done in such a run.
   --read-cartridge     Copy the cartridge in a GB Operator reader, and its
                        save, into the games folder, then exit. For Game
                        Boy and Game Boy Color cartridges. Nothing is ever
@@ -414,6 +421,8 @@ struct Options {
     try_here: Option<PathBuf>,
     /// How many frames each of them runs for.
     frames: Option<u32>,
+    /// Keys to press meanwhile in a run with nobody at the controls.
+    keys: Vec<KeyCode>,
     /// Copy the cartridge in the reader into the games folder and exit.
     read_cartridge: bool,
     /// The reader's serial port, when the player names it.
@@ -432,6 +441,7 @@ fn parse_args() -> Result<Option<Options>> {
         try_games: Vec::new(),
         try_here: None,
         frames: None,
+        keys: Vec::new(),
         read_cartridge: false,
         reader: None,
         game_folders: Vec::new(),
@@ -476,6 +486,10 @@ fn parse_args() -> Result<Option<Options>> {
                         .context("--frames needs a number above zero")?,
                 );
             }
+            Some("--keys") => {
+                let value = args.next().context("--keys needs the keys to press")?;
+                o.keys = keys_named(&value.to_string_lossy())?;
+            }
             Some("--games") => o
                 .game_folders
                 .push(args.next().context("--games needs a folder")?.into()),
@@ -495,7 +509,111 @@ fn parse_args() -> Result<Option<Options>> {
             _ => o.game = Some(arg.into()),
         }
     }
+    let by_itself = o.frames.is_some() && o.game.is_some() && o.try_games.is_empty();
+    if !o.keys.is_empty() && !by_itself {
+        bail!("--keys goes with a game file and --frames");
+    }
     Ok(Some(o))
+}
+
+/// The keys `--keys` names, in the order they are to be pressed.
+fn keys_named(names: &str) -> Result<Vec<KeyCode>> {
+    names
+        .split(|ch: char| ch.is_whitespace() || ch == ',')
+        .filter(|name| !name.is_empty())
+        .map(|name| {
+            Ok(match name.to_ascii_lowercase().as_str() {
+                "escape" | "esc" => KeyCode::Escape,
+                "enter" => KeyCode::Enter,
+                "backspace" => KeyCode::Backspace,
+                "up" => KeyCode::ArrowUp,
+                "down" => KeyCode::ArrowDown,
+                "left" => KeyCode::ArrowLeft,
+                "right" => KeyCode::ArrowRight,
+                "pageup" => KeyCode::PageUp,
+                "pagedown" => KeyCode::PageDown,
+                "home" => KeyCode::Home,
+                "end" => KeyCode::End,
+                _ => bail!("--keys does not know the key {name}"),
+            })
+        })
+        .collect()
+}
+
+/// Keys Omniboy presses by itself in a run with nobody at the controls
+/// (`--frames` with `--keys`): how the build machines go through the menu
+/// and the lists on a real screen.
+struct Script {
+    keys: VecDeque<KeyCode>,
+    /// Frames to let pass before the next key.
+    wait: u32,
+    /// The key that is down right now.
+    held: Option<KeyCode>,
+    /// Frames spent outside the game since the last key.
+    outside: u32,
+}
+
+impl Script {
+    /// The first key is pressed a second after the start.
+    const BEGINS: u32 = 60;
+    /// From one key to the next.
+    const PAUSE: u32 = 10;
+    /// So long may the keys leave Omniboy outside the game, where the
+    /// run cannot come to its end, before it is given up: ten seconds.
+    const PATIENCE: u32 = 600;
+
+    fn of(keys: &[KeyCode]) -> Option<Script> {
+        (!keys.is_empty()).then(|| Script {
+            keys: keys.iter().copied().collect(),
+            wait: Script::BEGINS,
+            held: None,
+            outside: 0,
+        })
+    }
+
+    /// What to do this frame.
+    fn step(&mut self, in_game: bool) -> Step {
+        if let Some(code) = self.held.take() {
+            return Step::Release(code);
+        }
+        if self.wait > 0 {
+            self.wait -= 1;
+            return Step::Nothing;
+        }
+        if let Some(code) = self.keys.pop_front() {
+            self.held = Some(code);
+            self.wait = Script::PAUSE;
+            self.outside = 0;
+            return Step::Press(code);
+        }
+        self.outside = if in_game { 0 } else { self.outside + 1 };
+        if self.outside > Script::PATIENCE {
+            Step::GiveUp
+        } else {
+            Step::Nothing
+        }
+    }
+}
+
+/// One frame's worth of a script of keys.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Step {
+    Nothing,
+    Press(KeyCode),
+    Release(KeyCode),
+    /// The keys are all pressed and have left Omniboy outside the game.
+    GiveUp,
+}
+
+/// Whether an entry of the menu may be carried out with nobody at the
+/// controls. Those that reach beyond Omniboy may not: a run by itself
+/// must never power off the computer it is checking, sign its person
+/// out, or change what their account signs in to.
+fn done_unattended(item: Item) -> bool {
+    !matches!(
+        item,
+        Item::SignOut | Item::PowerOff | Item::BecomeDesktop | Item::RestoreDesktop
+    )
 }
 
 /// The folder the program file is in.
@@ -1513,6 +1631,8 @@ struct App {
     /// Frames the game now running has been played.
     since_start: u32,
     stop_after: Option<u32>,
+    /// Keys to press meanwhile, in such a run.
+    script: Option<Script>,
     /// Omniboy is closing because it could not do what it was started
     /// for, and should end with a failure.
     failed: bool,
@@ -1848,6 +1968,28 @@ impl App {
         }
     }
 
+    /// Presses the next key of a run with nobody at the controls.
+    fn press_as_scripted(&mut self, el: &ActiveEventLoop) {
+        let in_game = matches!(self.screen, Screen::Playing);
+        let Some(step) = self.script.as_mut().map(|script| script.step(in_game)) else {
+            return;
+        };
+        match step {
+            Step::Nothing => {}
+            Step::Press(code) => {
+                report!("--keys: {code:?}");
+                self.key(code, true, None, el);
+            }
+            Step::Release(code) => self.key(code, false, None, el),
+            Step::GiveUp => {
+                report!("--keys: the keys left Omniboy outside the game, closing");
+                self.script = None;
+                self.failed = true;
+                self.quit(el);
+            }
+        }
+    }
+
     /// Advances Omniboy by one frame.
     fn tick(&mut self, el: &ActiveEventLoop) {
         if self.options.session
@@ -1860,6 +2002,7 @@ impl App {
             take_keyboard(&g.window);
         }
         self.poll_gamepads(el);
+        self.press_as_scripted(el);
         #[cfg(feature = "reader")]
         self.hear_the_reader();
         #[cfg(feature = "audio")]
@@ -2090,6 +2233,15 @@ impl App {
 
     /// Does what an entry of the menu says, without asking.
     fn act(&mut self, item: Item, el: &ActiveEventLoop) {
+        if self.stop_after.is_some() && !done_unattended(item) {
+            report!("{:?} is not done in a run by itself", item);
+            self.note = Some("Not done in a run by itself.".into());
+            self.screen = Screen::Menu {
+                selected: 0,
+                confirm: None,
+            };
+            return;
+        }
         let failed = |what: &str, e: std::io::Error| Some(format!("Could not {what}: {e}"));
         self.note = match item {
             Item::Back => None,
@@ -3470,6 +3622,7 @@ fn run() -> Result<()> {
     };
     let claim = claim(&places.data);
     let stop_after = options.frames;
+    let script = Script::of(&options.keys);
     let zips = zipped::Known::read(&places.data.join(ZIPS_KNOWN));
     let mut app = App {
         claim,
@@ -3516,6 +3669,7 @@ fn run() -> Result<()> {
         played: 0,
         since_start: 0,
         stop_after,
+        script,
         failed: false,
         #[cfg(feature = "audio")]
         audio: None,
@@ -4117,6 +4271,91 @@ mod menu_tests {
         let longest = time_and_battery("12:00 PM", battery(100, true));
         assert_eq!(longest, "12:00 PM   Plugged in 100%");
         assert!(longest.len() <= 29);
+    }
+
+    #[test]
+    fn keys_are_pressed_one_after_another_in_a_run_by_itself() {
+        let keys = keys_named("Escape, down Down,ENTER  backspace").unwrap();
+        assert_eq!(
+            keys,
+            [
+                KeyCode::Escape,
+                KeyCode::ArrowDown,
+                KeyCode::ArrowDown,
+                KeyCode::Enter,
+                KeyCode::Backspace
+            ]
+        );
+        assert!(keys_named("").unwrap().is_empty());
+        let unknown = keys_named("Escape,Delete").unwrap_err().to_string();
+        assert!(unknown.contains("Delete"), "{unknown}");
+
+        // No keys, no script.
+        assert!(Script::of(&[]).is_none());
+        // Each key goes down for one frame and comes up the next, the
+        // first a second after the start, the rest ten frames apart.
+        let mut script = Script::of(&keys[..2]).unwrap();
+        let steps: Vec<Step> = (0..100).map(|_| script.step(true)).collect();
+        let acted: Vec<(usize, Step)> = steps
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|(_, step)| *step != Step::Nothing)
+            .collect();
+        assert_eq!(
+            acted,
+            [
+                (60, Step::Press(KeyCode::Escape)),
+                (61, Step::Release(KeyCode::Escape)),
+                (72, Step::Press(KeyCode::ArrowDown)),
+                (73, Step::Release(KeyCode::ArrowDown)),
+            ]
+        );
+        // Back in the game the run goes on for as long as it likes.
+        assert!((0..5000).all(|_| script.step(true) == Step::Nothing));
+        // Left outside the game it is given up after ten seconds, and a
+        // moment in the game in between starts the count again.
+        assert!((0..600).all(|_| script.step(false) == Step::Nothing));
+        assert_eq!(script.step(true), Step::Nothing);
+        assert!((0..600).all(|_| script.step(false) == Step::Nothing));
+        assert_eq!(script.step(false), Step::GiveUp);
+    }
+
+    #[test]
+    fn nothing_beyond_omniboy_is_done_with_nobody_at_the_controls() {
+        for item in [
+            Item::SignOut,
+            Item::PowerOff,
+            Item::BecomeDesktop,
+            Item::RestoreDesktop,
+        ] {
+            assert!(!done_unattended(item), "{item:?}");
+        }
+        for item in [
+            Item::Back,
+            Item::ChangeGame,
+            Item::Quit,
+            Item::Teach,
+            Item::Earlier,
+            Item::Volume,
+        ] {
+            assert!(done_unattended(item), "{item:?}");
+        }
+        // Every entry a menu can hold is on one of the two lists.
+        for as_desktop in [false, true] {
+            for item in menu_items(as_desktop, true, true) {
+                let safe = matches!(
+                    item,
+                    Item::Back
+                        | Item::ChangeGame
+                        | Item::Quit
+                        | Item::Teach
+                        | Item::Earlier
+                        | Item::Volume
+                );
+                assert_eq!(done_unattended(item), safe, "{item:?}");
+            }
+        }
     }
 
     #[test]

@@ -118,7 +118,9 @@ Two rules hold for every version:
       Windows build machine with all three packaged cores).
 - [x] `omniboy GAME --frames N` plays a game by itself in the window and
       closes: the build machines use it to run the whole program on
-      Windows and macOS.
+      Windows and macOS. With `--keys` it presses keys meanwhile, so the
+      menu, the earlier saves and the game list are gone through on a
+      real screen at every change.
 - The first public release, for Windows, Linux and macOS. Nothing is
   published before v1.0.
 

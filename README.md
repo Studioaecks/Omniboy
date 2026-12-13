@@ -319,7 +319,12 @@ is the thing to attach when you tell us about one that does not.
 To check the whole of Omniboy on a computer, window and sound and save
 included, have it play a game by itself: `omniboy GAME --frames 600`
 plays ten seconds of the game in the window with nobody at the controls,
-then saves and closes. `--windowed` keeps that in a window.
+then saves and closes. `--windowed` keeps that in a window. With
+`--keys Escape,Down,Enter` and the like Omniboy presses those keys
+meanwhile, one after another, which is how the build machines go
+through the menu and the lists. In such a run nothing is done that
+reaches beyond Omniboy: no power off, no sign-out, no change to what the
+account signs in to.
 
 ### What "switching on the PC" does
 
