@@ -737,9 +737,22 @@ impl Places {
         (Config::default(), Some(note))
     }
 
+    /// Keeps the settings. They are written beside the settings file and
+    /// put in its place whole, so that a computer switched off in the
+    /// middle leaves the old settings and not half of the new: a file
+    /// cut short would be set aside at the next start, and with it the
+    /// folders of games and the game played last.
     fn save_config(&self, config: &Config) {
-        if let Ok(text) = toml::to_string(config) {
-            let _ = std::fs::write(self.config_file(), text);
+        let Ok(text) = toml::to_string(config) else {
+            return;
+        };
+        let file = self.config_file();
+        let beside = file.with_extension("toml.tmp");
+        let whole = std::fs::write(&beside, &text).and_then(|()| std::fs::rename(&beside, &file));
+        if whole.is_err() {
+            // The old way, where a file cannot be put in another's place.
+            let _ = std::fs::remove_file(&beside);
+            let _ = std::fs::write(&file, text);
         }
     }
 
@@ -4131,6 +4144,31 @@ mod tests {
         // The settings written next are a fresh file.
         places.save_config(&config);
         assert!(places.load_config().1.is_none());
+
+        // Settings are put in place whole. What an Omniboy that was cut
+        // off in the middle left beside the file does not get in the
+        // way, and nothing is left beside the file afterwards.
+        let beside = dir.join("config.toml.tmp");
+        std::fs::write(&beside, "half of a set").unwrap();
+        let changed = Config {
+            volume: Some(4),
+            folders: vec![PathBuf::from("D:/Games")],
+            ..Config::default()
+        };
+        places.save_config(&changed);
+        assert!(!beside.exists());
+        let (back, note) = places.load_config();
+        assert!(note.is_none());
+        assert_eq!((back.volume(), back.folders), (4, changed.folders));
+        // Where the file cannot be put in place (here a folder is in
+        // the way of the one beside it), it is written the old way.
+        std::fs::create_dir(&beside).unwrap();
+        std::fs::write(beside.join("in the way"), "").unwrap();
+        places.save_config(&Config {
+            volume: Some(9),
+            ..Config::default()
+        });
+        assert_eq!(places.load_config().0.volume(), 9);
         std::fs::remove_dir_all(&dir).ok();
     }
 
