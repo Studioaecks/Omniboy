@@ -450,6 +450,23 @@ pub fn ds_opengl_wanted() -> bool {
     std::env::var_os("OMNIBOY_DS_OPENGL").is_some()
 }
 
+/// How many processor cores the dual-screen core is told to use: as many
+/// as the computer has, up to the four the core takes. Left to itself it
+/// draws its 3D pictures on one. OMNIBOY_DS_CORES names another number.
+fn ds_cores() -> &'static CStr {
+    let has = std::thread::available_parallelism().map_or(1, |n| n.get());
+    ds_cores_of(std::env::var("OMNIBOY_DS_CORES").ok().as_deref(), has)
+}
+
+fn ds_cores_of(wanted: Option<&str>, has: usize) -> &'static CStr {
+    const COUNTS: [&CStr; 4] = [c"1", c"2", c"3", c"4"];
+    let cores = wanted
+        .and_then(|w| w.trim().parse::<usize>().ok())
+        .filter(|n| (1..=COUNTS.len()).contains(n))
+        .unwrap_or(has);
+    COUNTS[cores.clamp(1, COUNTS.len()) - 1]
+}
+
 static SHARED: Mutex<Option<Shared>> = Mutex::new(None);
 
 /// The latest thing the core wanted the player to read.
@@ -577,6 +594,10 @@ unsafe extern "C" fn on_environment(cmd: c_uint, data: *mut c_void) -> bool {
             let key = unsafe { CStr::from_ptr(var.key) };
             if key == c"desmume_opengl_mode" && ds_opengl_wanted() {
                 var.value = c"enabled".as_ptr();
+                return true;
+            }
+            if key == c"desmume_num_cores" {
+                var.value = ds_cores().as_ptr();
                 return true;
             }
             if key == c"citra_graphics_api" {
@@ -1266,6 +1287,18 @@ pub fn describe(core_path: &Path) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_dual_screen_core_is_told_how_many_processor_cores_to_use() {
+        assert_eq!(ds_cores_of(None, 1), c"1");
+        assert_eq!(ds_cores_of(None, 3), c"3");
+        assert_eq!(ds_cores_of(None, 16), c"4", "four is all the core takes");
+        assert_eq!(ds_cores_of(None, 0), c"1");
+        assert_eq!(ds_cores_of(Some("1"), 16), c"1", "the player's own word");
+        assert_eq!(ds_cores_of(Some(" 2 "), 16), c"2");
+        assert_eq!(ds_cores_of(Some("9"), 2), c"2", "not a number it takes");
+        assert_eq!(ds_cores_of(Some("many"), 8), c"4");
+    }
 
     #[test]
     fn a_stick_pushed_part_of_the_way_is_told_to_the_core() {

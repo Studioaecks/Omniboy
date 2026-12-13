@@ -400,42 +400,9 @@ fn a_lesson_learns_the_pc_from_a_real_cores_memory_and_picture() {
 }
 
 /// A dual-screen program: the main processor paints the top 24 rows of the
-/// upper screen red, stores 0x5A at 0x02100000 and idles; the second
-/// processor idles. Nineteen original instructions and a header. The
-/// header's logo area is left empty.
+/// upper screen red, stores 0x5A at 0x02100000 and idles. Nineteen
+/// original instructions and a header.
 fn tiny_dual_screen_game() -> Vec<u8> {
-    let mut rom = vec![0u8; 0x4400];
-    rom[..12].copy_from_slice(b"OMNIBOY TEST");
-    rom[12..16].copy_from_slice(b"OMNT");
-    let word =
-        |rom: &mut Vec<u8>, at: usize, v: u32| rom[at..at + 4].copy_from_slice(&v.to_le_bytes());
-    // Main processor: where its program is in the file, where it starts,
-    // where it is loaded, how long it is.
-    word(&mut rom, 0x20, 0x4000);
-    word(&mut rom, 0x24, 0x0200_0000);
-    word(&mut rom, 0x28, 0x0200_0000);
-    word(&mut rom, 0x2C, 84);
-    // Second processor.
-    word(&mut rom, 0x30, 0x4200);
-    word(&mut rom, 0x34, 0x0238_0000);
-    word(&mut rom, 0x38, 0x0238_0000);
-    word(&mut rom, 0x3C, 4);
-    word(&mut rom, 0x80, 0x4400);
-    word(&mut rom, 0x84, 0x4000);
-    rom[0x15C] = 0x56;
-    rom[0x15D] = 0xCF;
-    let mut crc: u16 = 0xFFFF;
-    for &b in &rom[..0x15E] {
-        crc ^= b as u16;
-        for _ in 0..8 {
-            crc = if crc & 1 != 0 {
-                (crc >> 1) ^ 0xA001
-            } else {
-                crc >> 1
-            };
-        }
-    }
-    rom[0x15E..0x160].copy_from_slice(&crc.to_le_bytes());
     // Assembled from these lines; the comments are the source.
     let program: [u32; 21] = [
         0xE3A0_0301, // mov  r0, #0x04000000      the hardware registers
@@ -460,7 +427,134 @@ fn tiny_dual_screen_game() -> Vec<u8> {
         0x0000_8003,
         0x0000_801F,
     ];
-    for (i, w) in program.into_iter().enumerate() {
+    a_dual_screen_game_of(b"OMNT", &program)
+}
+
+/// A dual-screen program that draws in 3D: at every picture the main
+/// processor sends four shapes that cover the upper screen, each nearer
+/// than the last, with a red, a green, a blue and a white corner, so the
+/// colours run into each other across the screen. Behind them is plain
+/// blue. Sixty-three original instructions and a header.
+fn tiny_dual_screen_3d_game() -> Vec<u8> {
+    // Assembled from these lines; the comments are the source.
+    let program: [u32; 73] = [
+        0xE3A0_0301, // mov  r0, #0x04000000      the hardware registers
+        0xE59F_10F0, // ldr  r1, =0x820F          screens, 2D and 3D engines on
+        0xE280_2C03, // add  r2, r0, #0x300
+        0xE582_1004, // str  r1, [r2, #4]
+        0xE59F_10E8, // ldr  r1, =0x00010108      layer 0 shown; it is the 3D picture
+        0xE580_1000, // str  r1, [r0]
+        0xE3A0_1000, // mov  r1, #0
+        0xE1C0_16B0, // strh r1, [r0, #0x60]      plain 3D: no textures, no blending
+        0xE280_4B01, // add  r4, r0, #0x400       the 3D ports
+        0xE59F_10D8, // ldr  r1, =0x001F7C00      behind everything: solid blue
+        0xE582_1050, // str  r1, [r2, #0x50]
+        0xE59F_10D4, // ldr  r1, =0x7FFF          and as far away as can be
+        0xE1C2_15B4, // strh r1, [r2, #0x54]
+        0xE59F_10D0, // ldr  r1, =0xBFFF0000      draw on the whole screen
+        0xE584_1180, // str  r1, [r4, #0x180]
+        0xE1D0_10B6, // frame: ldrh r1, [r0, #6]  wait for the line below the picture
+        0xE351_00C0, // cmp  r1, #192
+        0x1AFF_FFFC, // bne  frame
+        0xE3A0_1000, // mov  r1, #0
+        0xE584_1040, // str  r1, [r4, #0x40]      projection: none
+        0xE584_1054, // str  r1, [r4, #0x54]
+        0xE3A0_1002, // mov  r1, #2
+        0xE584_1040, // str  r1, [r4, #0x40]      position: none
+        0xE584_1054, // str  r1, [r4, #0x54]
+        0xE59F_10A8, // ldr  r1, =0x001F00C0      solid, both faces drawn
+        0xE584_10A4, // str  r1, [r4, #0xA4]
+        0xE3A0_1000, // mov  r1, #0
+        0xE584_10A8, // str  r1, [r4, #0xA8]      no texture
+        0xE3A0_1001, // mov  r1, #1
+        0xE584_1100, // str  r1, [r4, #0x100]     four-cornered shapes follow
+        0xE3A0_5004, // mov  r5, #4               this many, each nearer than the last
+        0xE245_603C, // quad: sub r6, r5, #60
+        0xE1A0_6B06, // mov  r6, r6, lsl #22
+        0xE1A0_6126, // mov  r6, r6, lsr #2       how near, in its place in a corner
+        0xE3A0_101F, // mov  r1, #0x1F            red
+        0xE584_1080, // str  r1, [r4, #0x80]
+        0xE59F_107C, // ldr  r1, =0x000F03C0      left, bottom
+        0xE181_1006, // orr  r1, r1, r6
+        0xE584_1090, // str  r1, [r4, #0x90]
+        0xE3A0_1E3E, // mov  r1, #0x3E0           green
+        0xE584_1080, // str  r1, [r4, #0x80]
+        0xE59F_106C, // ldr  r1, =0x000F0040      right, bottom
+        0xE181_1006, // orr  r1, r1, r6
+        0xE584_1090, // str  r1, [r4, #0x90]
+        0xE3A0_1B1F, // mov  r1, #0x7C00          blue
+        0xE584_1080, // str  r1, [r4, #0x80]
+        0xE59F_105C, // ldr  r1, =0x00010040      right, top
+        0xE181_1006, // orr  r1, r1, r6
+        0xE584_1090, // str  r1, [r4, #0x90]
+        0xE59F_103C, // ldr  r1, =0x7FFF          white
+        0xE584_1080, // str  r1, [r4, #0x80]
+        0xE59F_104C, // ldr  r1, =0x000103C0      left, top
+        0xE181_1006, // orr  r1, r1, r6
+        0xE584_1090, // str  r1, [r4, #0x90]
+        0xE255_5001, // subs r5, r5, #1
+        0x1AFF_FFE6, // bne  quad
+        0xE584_1104, // str  r1, [r4, #0x104]     the shapes end
+        0xE3A0_1000, // mov  r1, #0
+        0xE584_1140, // str  r1, [r4, #0x140]     show them at the next picture
+        0xE1D0_10B6, // shown: ldrh r1, [r0, #6]  wait for that line to pass
+        0xE351_00C0, // cmp  r1, #192
+        0x0AFF_FFFC, // beq  shown
+        0xEAFF_FFCF, // b    frame
+        0x0000_820F,
+        0x0001_0108,
+        0x001F_7C00,
+        0x0000_7FFF,
+        0xBFFF_0000,
+        0x001F_00C0,
+        0x000F_03C0,
+        0x000F_0040,
+        0x0001_0040,
+        0x0001_03C0,
+    ];
+    a_dual_screen_game_of(b"OMN3", &program)
+}
+
+/// A dual-screen game file around a program for the main processor. The
+/// second processor idles. The header's logo area is left empty.
+fn a_dual_screen_game_of(code: &[u8; 4], program: &[u32]) -> Vec<u8> {
+    assert!(
+        program.len() <= 0x80,
+        "the second processor's program follows"
+    );
+    let mut rom = vec![0u8; 0x4400];
+    rom[..12].copy_from_slice(b"OMNIBOY TEST");
+    rom[12..16].copy_from_slice(code);
+    let word =
+        |rom: &mut Vec<u8>, at: usize, v: u32| rom[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    // Main processor: where its program is in the file, where it starts,
+    // where it is loaded, how long it is.
+    word(&mut rom, 0x20, 0x4000);
+    word(&mut rom, 0x24, 0x0200_0000);
+    word(&mut rom, 0x28, 0x0200_0000);
+    word(&mut rom, 0x2C, 4 * program.len() as u32);
+    // Second processor.
+    word(&mut rom, 0x30, 0x4200);
+    word(&mut rom, 0x34, 0x0238_0000);
+    word(&mut rom, 0x38, 0x0238_0000);
+    word(&mut rom, 0x3C, 4);
+    word(&mut rom, 0x80, 0x4400);
+    word(&mut rom, 0x84, 0x4000);
+    rom[0x15C] = 0x56;
+    rom[0x15D] = 0xCF;
+    let mut crc: u16 = 0xFFFF;
+    for &b in &rom[..0x15E] {
+        crc ^= b as u16;
+        for _ in 0..8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xA001
+            } else {
+                crc >> 1
+            };
+        }
+    }
+    rom[0x15E..0x160].copy_from_slice(&crc.to_le_bytes());
+    for (i, &w) in program.iter().enumerate() {
         word(&mut rom, 0x4000 + 4 * i, w);
     }
     word(&mut rom, 0x4200, 0xEAFF_FFFE); // b .
@@ -526,6 +620,67 @@ fn a_dual_screen_game_runs_and_its_memory_is_read_at_its_own_addresses() {
     }
     core.set_touch(None);
     core.run_frame();
+}
+
+/// The dual-screen core draws 3D pictures by itself, on as many processor
+/// cores as Omniboy tells it to use: each draws a band of the screen. The
+/// picture has to be whole all the same.
+///
+/// Needs a DeSmuME libretro core: point OMNIBOY_TEST_DS_CORE at one.
+#[test]
+fn a_dual_screen_game_draws_in_3d_on_several_processor_cores() {
+    let _turn = ONE_CORE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(core_path) = std::env::var_os("OMNIBOY_TEST_DS_CORE").map(PathBuf::from) else {
+        eprintln!("OMNIBOY_TEST_DS_CORE is not set, skipping");
+        return;
+    };
+    let rom = tiny_dual_screen_3d_game();
+    let dir = std::env::temp_dir().join("omniboy-ds-3d-test");
+    std::fs::create_dir_all(dir.join("saves")).unwrap();
+    let file = dir.join("omniboy-test-3d.nds");
+    std::fs::write(&file, &rom).unwrap();
+    let mut core = Core::start(&core_path, rom, &file, &dir).unwrap();
+    for _ in 0..30 {
+        core.run_frame();
+    }
+    core.with_frame(|pixels, w, h| {
+        assert_eq!((w, h), (256, 384));
+        let at = |x: usize, y: usize| {
+            let p = pixels[y * w + x];
+            [(p >> 16) & 0xFF, (p >> 8) & 0xFF, p & 0xFF]
+        };
+        // The four corners of the upper screen have their colours, and
+        // the middle has some of each.
+        let near = |x: usize, y: usize, want: [u32; 3]| {
+            let got = at(x, y);
+            assert!(
+                (0..3).all(|c| got[c].abs_diff(want[c]) <= 16),
+                "at {x},{y}: {got:?}, not {want:?}"
+            );
+        };
+        near(0, 0, [255, 255, 255]);
+        near(255, 0, [0, 0, 255]);
+        near(0, 191, [255, 0, 0]);
+        near(255, 191, [0, 255, 0]);
+        near(128, 96, [132, 132, 132]);
+        // From one row to the next the colours change little: no band of
+        // the screen is missing, shifted or drawn twice.
+        for y in 1..192 {
+            for x in 0..256 {
+                let (above, here) = (at(x, y - 1), at(x, y));
+                assert!(
+                    (0..3).all(|c| above[c].abs_diff(here[c]) <= 16),
+                    "a seam at {x},{y}: {above:?} above {here:?}"
+                );
+            }
+        }
+        // The lower screen has no part in it.
+        assert_eq!(at(128, 288), at(0, 192));
+    });
+    to_the_log(&format!(
+        "a dual-screen game drew in 3D with {} processor cores in this computer",
+        std::thread::available_parallelism().map_or(1, |n| n.get())
+    ));
 }
 
 /// A tiny home-made program for the 3D dual-screen handheld, in the
@@ -926,6 +1081,51 @@ fn the_program_tries_a_game_and_reports() {
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(!out.status.success(), "{text}");
     assert!(text.contains("1 of 2 started and ran."), "{text}");
+
+    // The dual-screen core prints a good deal of its own while it starts.
+    // The report holds the lines about the game and nothing else; what the
+    // core said goes beside it.
+    if let Some(ds_core) = std::env::var_os("OMNIBOY_TEST_DS_CORE") {
+        let game = dir.join("Shapes.nds");
+        std::fs::write(&game, tiny_dual_screen_3d_game()).unwrap();
+        let out = Command::new(&program)
+            .arg("--try")
+            .arg(&game)
+            .arg("--core")
+            .arg(&ds_core)
+            .args(["--frames", "60"])
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{text}\n{said}");
+        let about_the_game: Vec<&str> = text
+            .lines()
+            .skip_while(|line| *line != "== Shapes.nds ==")
+            .skip(1)
+            .take_while(|line| !line.is_empty())
+            .collect();
+        let whats: Vec<&str> = about_the_game
+            .iter()
+            .map(|line| line.split(':').next().unwrap_or_default())
+            .collect();
+        assert_eq!(
+            whats,
+            [
+                "system", "title", "PC", "core", "drawing", "ran", "picture", "sound", "memory",
+                "result"
+            ],
+            "{text}"
+        );
+        to_the_log(&format!(
+            "a dual-screen 3D test program in a trial: {}; its core said {} lines beside the report",
+            about_the_game
+                .iter()
+                .find(|line| line.starts_with("ran:"))
+                .unwrap_or(&""),
+            said.lines().count()
+        ));
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -75,11 +75,34 @@ impl Lines {
     fn push(&mut self, (what, text): (&'static str, String)) {
         if self.aloud {
             let mut out = std::io::stdout();
-            let _ = out.write_all(line(what, &text).as_bytes());
+            let _ = out.write_all(format!("{MARK}{}", line(what, &text)).as_bytes());
             let _ = out.flush();
         }
         self.kept.push((what, text));
     }
+}
+
+/// Put before each line a game's own program prints about the game. Cores
+/// print to the same place whatever comes to their mind, and this is how
+/// the trial tells the two apart.
+const MARK: char = '\u{1e}';
+
+/// What a game's own program printed, told apart: the lines about the
+/// game, and what its core printed among them. A core's line can be cut
+/// in two by one of ours, because the core's words are kept back and sent
+/// a block at a time.
+fn told_apart(printed: &str) -> (String, String) {
+    let (mut ours, mut cores) = (String::new(), String::new());
+    for line in printed.split_inclusive('\n') {
+        match line.split_once(MARK) {
+            Some((before, about_the_game)) => {
+                cores.push_str(before);
+                ours.push_str(about_the_game);
+            }
+            None => cores.push_str(line),
+        }
+    }
+    (ours, cores)
 }
 
 /// Reads all that a program started by the trial prints, while it runs.
@@ -244,11 +267,11 @@ impl Trial {
                 }
             }
         };
-        let mut lines = printed.join().unwrap_or_default();
+        let (mut lines, chatter) = told_apart(&printed.join().unwrap_or_default());
         let said = said.join().unwrap_or_default();
-        // What the core and Omniboy said along the way goes where it
-        // always went.
-        eprint!("{said}");
+        // What the core and Omniboy said along the way is not part of the
+        // report: it goes beside it.
+        eprint!("{chatter}{said}");
         let ok = match ended {
             Some(status) if status.success() => true,
             // Tried, and found wanting in its own words.
@@ -569,6 +592,20 @@ mod tests {
         ] {
             assert!(!stands_in_for_a_card(card), "{card}");
         }
+    }
+
+    #[test]
+    fn a_cores_own_words_are_kept_out_of_the_report() {
+        let printed = format!(
+            "{MARK}system:   dual-screen handheld\nMicrophone inited.\nROM cr{MARK}result:   starts and runs\nc: 9BE0\n"
+        );
+        let (ours, cores) = told_apart(&printed);
+        assert_eq!(
+            ours,
+            "system:   dual-screen handheld\nresult:   starts and runs\n"
+        );
+        assert_eq!(cores, "Microphone inited.\nROM crc: 9BE0\n");
+        assert_eq!(told_apart(""), (String::new(), String::new()));
     }
 
     #[test]

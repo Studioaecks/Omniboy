@@ -81,7 +81,8 @@ Two rules hold for every version:
       and whether picture and sound came out.
 - [x] Omniboy says what stopped it: started from inside its zip, a folder
       it may not write in, a fault of its own. On Windows that is a box
-      where it used to do nothing (not yet seen on a Windows screen).
+      where it used to do nothing (the tests on Windows read it off the
+      screen).
 - [x] An emulator core that falls over in the middle of a game is named
       before the system ends Omniboy, with the game it was playing. A
       trial of a folder of games goes on with the next game, and a core
@@ -109,7 +110,10 @@ Two rules hold for every version:
   a streaming or web app.
 - [x] A second core for dual-screen handhelds: `.nds` games run with both
       screens, the mouse as the pen, and Teach the PC (brought forward at
-      Alex's request; not yet tried with a real game).
+      Alex's request; not yet tried with a real game). Its 3D pictures
+      are drawn on up to four processor cores (a test program with a
+      hundred screen-filling shapes a picture ran at 0.42 times full speed
+      on one core and 1.27 times on four).
 - [x] Cores that draw with the graphics card: Omniboy lends them an
       OpenGL context and reads the picture back (tried with the dual-screen
       core's OpenGL mode, `OMNIBOY_DS_OPENGL=1`).

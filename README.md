@@ -20,8 +20,10 @@ Dual-screen games (`.nds` files: Diamond, Pearl, Platinum, HeartGold,
 SoulSilver, Black, White, Black 2, White 2 and any other) run too, with
 both screens shown one above the other. The mouse is the pen on the lower
 screen. Their bedroom PC is not built in: show it to Omniboy once with
-**Teach the PC**, described below. This is new and has not been tried with
-a real game yet.
+**Teach the PC**, described below. Their 3D pictures are drawn on up to
+four of the computer's processor cores at once; should that ever give
+trouble, `OMNIBOY_DS_CORES=1` in the environment keeps it to one. This is
+new and has not been tried with a real game yet.
 
 Games for the 3D dual-screen handheld (`.3ds`, `.cci`, `.cxi` files: X, Y,
 Omega Ruby, Alpha Sapphire, Sun, Moon, Ultra Sun, Ultra Moon and any other)
