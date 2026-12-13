@@ -175,6 +175,11 @@ copies it in on first start and never changes your original. That is a
 `.sav` file of the game's name; for a dual-screen game a `.dsv` file, the
 kind the DeSmuME emulator writes, is taken as well.
 
+When a Game Boy, Color or Advance game says it has saved, the save is
+on the drive within about a second, so the computer can be switched off
+as the handheld could. On Linux and macOS, signing out or shutting down
+while Omniboy runs also saves the game first.
+
 If a save cannot be written (a full drive, a folder Omniboy may not
 write in), Omniboy says so above the game, with the reason, from the
 start of the game and for as long as it lasts. Leaving such a game is

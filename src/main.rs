@@ -145,8 +145,13 @@ fn close_message(button: u16) -> VecDeque<(u16, u32)> {
     VecDeque::from([(button, 45), (0, 10), (button, 6)])
 }
 
-/// The battery save is written to disk this often while playing.
+/// The battery save is written to disk this often while playing, when it
+/// has changed and was not written sooner.
 const AUTOSAVE_FRAMES: u32 = 600;
+
+/// The battery save is looked at this often, to see whether the game has
+/// just saved.
+const SAVE_LOOK_FRAMES: u32 = 30;
 
 /// The four direction buttons, as `pad` bits.
 const DIRECTIONS: u16 = 1 << pad::UP | 1 << pad::DOWN | 1 << pad::LEFT | 1 << pad::RIGHT;
@@ -687,6 +692,23 @@ impl Unsaved {
     }
 }
 
+/// One look at a game's save, `now`: true when it differs from the save
+/// `on_drive` and is the same as at the look before, kept in `seen`. A
+/// game writes its save over several frames, and a save caught half
+/// written is no save, so the first look at a change only remembers it.
+fn settled(now: &[u8], on_drive: &[u8], seen: &mut Vec<u8>) -> bool {
+    if now.is_empty() || now == on_drive {
+        seen.clear();
+        return false;
+    }
+    if now == seen.as_slice() {
+        return true;
+    }
+    seen.clear();
+    seen.extend_from_slice(now);
+    false
+}
+
 /// The file in the data folder that names the game being started. It is
 /// there from the moment a game is handed to its core until the game has
 /// run for a while or was left in good order. Found at the next start, it
@@ -760,6 +782,9 @@ struct Session {
     typist: Typist,
     save_path: PathBuf,
     saved: Vec<u8>,
+    /// The game's save as it was at the last look, while it differs from
+    /// what is on the drive.
+    seen: Vec<u8>,
     /// The core file that runs it.
     core_file: PathBuf,
     /// One line about the game, shown in the menu.
@@ -917,12 +942,20 @@ impl Session {
             typist: Typist::default(),
             save_path,
             saved,
+            seen: Vec::new(),
             core_file: core_path,
             label,
             info,
             teachable,
             _playing: playing,
         })
+    }
+
+    /// Looks at the game's save: true when the game has changed it and
+    /// has stopped changing it, so that it is worth writing now.
+    fn has_just_saved(&mut self) -> bool {
+        let now = self.core.save_ram();
+        settled(&now, &self.saved, &mut self.seen)
     }
 
     /// Writes the game's save when it has changed since it was last
@@ -1700,7 +1733,14 @@ impl App {
                 // unsaved has to be said again the next time.
                 self.unsaved.held = None;
                 self.frames_since_save += 1;
-                if self.frames_since_save >= AUTOSAVE_FRAMES {
+                // A game that has just saved is written to the drive
+                // within a second or so: "saved" on its screen has to
+                // mean that the computer can be switched off. A save
+                // that would not go through is tried at the slow pace.
+                let just_saved = self.frames_since_save.is_multiple_of(SAVE_LOOK_FRAMES)
+                    && self.unsaved.reason.is_none()
+                    && self.session.as_mut().is_some_and(Session::has_just_saved);
+                if just_saved || self.frames_since_save >= AUTOSAVE_FRAMES {
                     self.save();
                 }
                 self.played += 1;
@@ -2934,6 +2974,13 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        if trouble::asked_to_end() {
+            // The account is being signed out or the computer shut down:
+            // the game is saved and left as by "Save and quit".
+            report!("the system asked Omniboy to end");
+            self.quit(el);
+            return;
+        }
         let now = Instant::now();
         if now >= self.next_tick {
             self.tick(el);
@@ -3116,6 +3163,7 @@ fn run() -> Result<()> {
         reading: None,
     };
     let event_loop = EventLoop::new()?;
+    trouble::heed_the_system();
     event_loop.run_app(&mut app)?;
     if app.failed {
         // What went wrong was said when it happened.
@@ -3525,6 +3573,30 @@ mod menu_tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_save_is_written_once_the_game_has_done_writing_it() {
+        let on_drive = [1u8, 2, 3];
+        let mut seen = Vec::new();
+        // Nothing new.
+        assert!(!settled(&on_drive, &on_drive, &mut seen));
+        assert!(!settled(&[], &on_drive, &mut seen), "a game without a save");
+        // The game is in the middle of saving: each look finds more.
+        assert!(!settled(&[9, 2, 3], &on_drive, &mut seen));
+        assert!(!settled(&[9, 9, 3], &on_drive, &mut seen));
+        assert!(!settled(&[9, 9, 9], &on_drive, &mut seen));
+        // The same twice: it is done.
+        assert!(settled(&[9, 9, 9], &on_drive, &mut seen));
+        // Written, so there is nothing new, and the next change starts
+        // from the beginning.
+        assert!(!settled(&[9, 9, 9], &[9, 9, 9], &mut seen));
+        assert!(seen.is_empty());
+        assert!(!settled(&[7, 9, 9], &[9, 9, 9], &mut seen));
+        // A game that put back what it had changed.
+        assert!(!settled(&[9, 9, 9], &[9, 9, 9], &mut seen));
+        assert!(!settled(&[7, 9, 9], &[9, 9, 9], &mut seen), "seen anew");
+        assert!(settled(&[7, 9, 9], &[9, 9, 9], &mut seen));
+    }
 
     #[test]
     fn menu_fits_the_situation() {

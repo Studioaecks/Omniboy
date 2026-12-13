@@ -90,6 +90,9 @@ Two rules hold for every version:
       is not started by itself the next time: the game list is shown.
 - [x] A save that cannot be written is told to the player, above the game
       and before the game is left.
+- [x] A game that has saved is on the drive within about a second, where
+      it could take ten. Asked to end by the system (sign-out, shutdown),
+      Omniboy on Linux and macOS saves and leaves in good order.
 - [x] Saves from earlier days: the save as it stood at the first start
       of a day is set aside, for the last ten days it had changed (not
       yet for games of the 3D handheld). **Earlier saves** in the menu

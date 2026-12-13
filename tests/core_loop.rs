@@ -1499,6 +1499,126 @@ fn the_program_plays_in_its_window_and_closes_by_itself() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// When a game's screen says "saved", the player may switch the computer
+/// off: the save has to be on the drive about then, not up to ten seconds
+/// later. And where the system can ask a program to end (the account is
+/// signed out, the computer shut down, `kill`), Omniboy saves and leaves
+/// in good order where it used to be ended on the spot.
+///
+/// Needs a screen, and OMNIBOY_TEST_CORE.
+#[test]
+fn a_save_reaches_the_drive_soon_and_the_system_can_end_omniboy() {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    let _turn = ONE_CORE.lock().unwrap_or_else(|e| e.into_inner());
+    let screen = ["DISPLAY", "WAYLAND_DISPLAY"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some());
+    if cfg!(target_os = "linux") && !screen {
+        eprintln!("there is no screen to open a window on, skipping");
+        return;
+    }
+    let Some(core_path) = std::env::var_os("OMNIBOY_TEST_CORE").map(PathBuf::from) else {
+        eprintln!("OMNIBOY_TEST_CORE is not set, skipping");
+        return;
+    };
+    let built = PathBuf::from(env!("CARGO_BIN_EXE_omniboy"));
+    let dir = std::env::temp_dir().join(format!("omniboy-soon-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("games")).unwrap();
+    let program = dir.join(built.file_name().unwrap());
+    std::fs::copy(&built, &program).unwrap();
+    let game = dir.join("games/Clock.gb");
+    std::fs::write(&game, tiny_clock_game()).unwrap();
+    let said = dir.join("said.txt");
+    let start = |frames: &str| {
+        Command::new(&program)
+            .arg("--windowed")
+            .arg("--core")
+            .arg(&core_path)
+            .arg(&game)
+            .args(["--frames", frames])
+            .stdout(Stdio::null())
+            .stderr(std::fs::File::create(&said).unwrap())
+            .spawn()
+            .unwrap()
+    };
+
+    // The game has no save yet, so the memory it starts with is new to
+    // the drive. It plays for 400 frames, well under the ten seconds
+    // after which a save is written whatever happens.
+    let save = dir.join("omniboy-data/saves/Clock.sav");
+    let mut child = start("400");
+    let begun = Instant::now();
+    let mut on_drive = None;
+    let ended = loop {
+        if on_drive.is_none() && save.is_file() {
+            on_drive = Some(begun.elapsed());
+        }
+        match child.try_wait().unwrap() {
+            Some(status) => break status,
+            None if begun.elapsed() > Duration::from_secs(240) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("Omniboy did not close by itself");
+            }
+            None => std::thread::sleep(Duration::from_millis(20)),
+        }
+    };
+    let closed = begun.elapsed();
+    let words = std::fs::read_to_string(&said).unwrap_or_default();
+    assert!(ended.success(), "{ended:?}\n{words}");
+    let on_drive = on_drive.expect("the save was on the drive while the game was played");
+    to_the_log(&format!(
+        "the save was on the drive {:.1} s after the start, and Omniboy closed after {:.1} s",
+        on_drive.as_secs_f64(),
+        closed.as_secs_f64()
+    ));
+    assert!(
+        closed - on_drive > Duration::from_secs(3),
+        "the save was written {on_drive:?} after the start, only as Omniboy closed ({closed:?})"
+    );
+
+    // Asked to end by the system in the middle of a game.
+    #[cfg(unix)]
+    {
+        let starting = dir.join("omniboy-data/starting.txt");
+        let mut child = start("100000");
+        let begun = Instant::now();
+        while !starting.exists() && begun.elapsed() < Duration::from_secs(120) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(starting.exists(), "the game was never started");
+        std::thread::sleep(Duration::from_secs(1));
+        assert_eq!(
+            unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) },
+            0
+        );
+        let asked = Instant::now();
+        let ended = loop {
+            match child.try_wait().unwrap() {
+                Some(status) => break status,
+                None if asked.elapsed() > Duration::from_secs(60) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("Omniboy did not end when the system asked it to");
+                }
+                None => std::thread::sleep(Duration::from_millis(20)),
+            }
+        };
+        let words = std::fs::read_to_string(&said).unwrap_or_default();
+        to_the_log(&format!(
+            "asked to end by the system, Omniboy ended {ended:?} after {:.2} s and said:\n{words}",
+            asked.elapsed().as_secs_f64()
+        ));
+        assert!(ended.success(), "{ended:?}\n{words}");
+        assert!(words.contains("the system asked Omniboy to end"), "{words}");
+        assert!(!starting.exists(), "left in good order");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The core for the 3D handheld draws with a graphics card that Omniboy
 /// lends it: a hidden window, a picture to draw into, and reading that
 /// picture back. This runs the whole of it through the program itself.

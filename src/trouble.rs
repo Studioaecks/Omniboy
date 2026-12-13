@@ -258,6 +258,46 @@ pub fn watch_for_crashes() {
     }
 }
 
+/// Set when the system asked Omniboy to end.
+#[cfg(unix)]
+static ASKED_TO_END: AtomicBool = AtomicBool::new(false);
+
+/// From now on, when the system asks Omniboy to end (the account is
+/// signed out, the computer is shut down, `kill`, Ctrl+C in a terminal),
+/// Omniboy is told and can save and leave in good order, where it used
+/// to be ended on the spot. Asked a second time, it is ended as before.
+///
+/// Call it only where `asked_to_end` is then looked at.
+#[cfg(unix)]
+pub fn heed_the_system() {
+    for signal in [libc::SIGTERM, libc::SIGHUP, libc::SIGINT] {
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = asked as extern "C" fn(libc::c_int) as usize;
+            action.sa_flags = libc::SA_RESETHAND | libc::SA_RESTART;
+            libc::sigemptyset(&mut action.sa_mask);
+            libc::sigaction(signal, &action, std::ptr::null_mut());
+        }
+    }
+}
+
+/// On Windows the system asks through the window, which is closed.
+#[cfg(not(unix))]
+pub fn heed_the_system() {}
+
+#[cfg(unix)]
+extern "C" fn asked(_: libc::c_int) {
+    ASKED_TO_END.store(true, Ordering::SeqCst);
+}
+
+/// True once the system has asked Omniboy to end.
+pub fn asked_to_end() -> bool {
+    #[cfg(unix)]
+    return ASKED_TO_END.load(Ordering::SeqCst);
+    #[cfg(not(unix))]
+    false
+}
+
 /// Unix calls this in the middle of the fault. Nothing may be locked or
 /// allotted here, so everything is ready and only written out.
 #[cfg(unix)]
