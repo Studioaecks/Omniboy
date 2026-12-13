@@ -18,7 +18,8 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     EnumChildWindows, EnumWindows, GetClassNameW, GetDlgCtrlID, GetWindowTextW,
-    GetWindowThreadProcessId, PostMessageW, WM_COMMAND,
+    GetWindowThreadProcessId, IsWindowVisible, PostMessageW, SMTO_ABORTIFHUNG, SendMessageTimeoutW,
+    WM_COMMAND,
 };
 use windows_sys::core::BOOL;
 
@@ -95,6 +96,56 @@ unsafe extern "system" fn look(window: HWND, search: LPARAM) -> BOOL {
         return 0;
     }
     1
+}
+
+/// What `EnumWindows` is looking for: the window of this name that a
+/// program shows.
+struct Named {
+    id: u32,
+    title: String,
+    found: Option<HWND>,
+}
+
+unsafe extern "system" fn look_for_named(window: HWND, search: LPARAM) -> BOOL {
+    let search = unsafe { &mut *(search as *mut Named) };
+    let mut owner = 0;
+    unsafe { GetWindowThreadProcessId(window, &mut owner) };
+    if owner == search.id
+        && unsafe { IsWindowVisible(window) } != 0
+        && name_of(window, GetWindowTextW) == search.title
+    {
+        search.found = Some(window);
+        return 0;
+    }
+    1
+}
+
+/// The window called `title` that the program with this process number
+/// shows. Waits up to `wait` for it to open.
+pub fn window_of(process: u32, title: &str, wait: Duration) -> Option<HWND> {
+    let begun = Instant::now();
+    loop {
+        let mut search = Named {
+            id: process,
+            title: title.to_string(),
+            found: None,
+        };
+        unsafe { EnumWindows(Some(look_for_named), &mut search as *mut Named as LPARAM) };
+        if search.found.is_some() || begun.elapsed() > wait {
+            return search.found;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Says something to a window the way the system does, and waits for its
+/// answer. None when no answer came within ten seconds.
+pub fn say(window: HWND, message: u32, w: usize) -> Option<isize> {
+    let mut answer = 0usize;
+    let answered = unsafe {
+        SendMessageTimeoutW(window, message, w, 0, SMTO_ABORTIFHUNG, 10_000, &mut answer)
+    };
+    (answered != 0).then_some(answer as isize)
 }
 
 unsafe extern "system" fn gather(part: HWND, words: LPARAM) -> BOOL {

@@ -97,7 +97,9 @@ Two rules hold for every version:
       and before the game is left.
 - [x] A game that has saved is on the drive within about a second, where
       it could take ten. Asked to end by the system (sign-out, shutdown),
-      Omniboy on Linux and macOS saves and leaves in good order.
+      Omniboy saves and leaves in good order: on Linux and macOS, and on
+      Windows, where the system asks through the window (tried by saying
+      to the window what the system says, not with a real shutdown).
 - [x] Saves from earlier days: the save as it stood at the first start
       of a day is set aside, for the last ten days it had changed (not
       yet for games of the 3D handheld). **Earlier saves** in the menu

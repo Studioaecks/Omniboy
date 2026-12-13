@@ -1659,6 +1659,8 @@ struct App {
     /// Omniboy is closing because it could not do what it was started
     /// for, and should end with a failure.
     failed: bool,
+    /// The system asked Omniboy to end, and it is on its way out.
+    ending: bool,
     #[cfg(feature = "audio")]
     audio: Option<audio::Audio>,
     /// When to try next to open a sound output that is missing.
@@ -2583,10 +2585,48 @@ impl App {
         el.exit();
     }
 
+    /// The system asked whether the session may end, which it then may
+    /// at any moment: the game is saved now. True when that was so.
+    fn save_as_asked(&mut self) -> bool {
+        if !trouble::asked_to_save() {
+            return false;
+        }
+        let safe = self.save();
+        report!(
+            "the session may be about to end: {}",
+            if safe {
+                "the game is saved"
+            } else {
+                "the game could not be saved"
+            }
+        );
+        true
+    }
+
+    /// The system asked Omniboy to end: the account is being signed out
+    /// or the computer shut down. The game is saved and left as by "Save
+    /// and quit". True when that was so.
+    fn end_as_asked(&mut self, el: &ActiveEventLoop) -> bool {
+        if !trouble::asked_to_end() {
+            return false;
+        }
+        if !self.ending {
+            self.ending = true;
+            report!("the system asked Omniboy to end");
+            self.quit(el);
+        }
+        true
+    }
+
     /// The window was asked to close. With a game running whose save
     /// cannot be written, the first asking brings up the menu and the
     /// reason; the second closes.
     fn close(&mut self, el: &ActiveEventLoop) {
+        // On Windows a request to close is also how Omniboy hears that
+        // the session is ending (`trouble::heed_the_session`).
+        if self.save_as_asked() || self.end_as_asked(el) {
+            return;
+        }
         let playing = matches!(
             self.screen,
             Screen::Playing
@@ -3416,6 +3456,17 @@ impl ApplicationHandler for App {
                         let _ = g.window.request_inner_size(screen.size());
                     }
                 }
+                // Windows says through the window that the session is
+                // ending.
+                #[cfg(windows)]
+                {
+                    use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
+                    if let Ok(RawWindowHandle::Win32(handle)) =
+                        g.window.window_handle().map(|h| h.as_raw())
+                    {
+                        unsafe { trouble::heed_the_session(handle.hwnd.get() as _) };
+                    }
+                }
                 self.gfx = Some(g);
             }
             Err(e) => {
@@ -3549,11 +3600,10 @@ impl ApplicationHandler for App {
     }
 
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
-        if trouble::asked_to_end() {
-            // The account is being signed out or the computer shut down:
-            // the game is saved and left as by "Save and quit".
-            report!("the system asked Omniboy to end");
-            self.quit(el);
+        // Heard here where the system does not ask through the window,
+        // and where what it asked through the window was kept waiting.
+        self.save_as_asked();
+        if self.end_as_asked(el) {
             return;
         }
         let now = Instant::now();
@@ -3739,6 +3789,7 @@ fn run() -> Result<()> {
         since_start: 0,
         stop_after,
         script,
+        ending: false,
         failed: false,
         #[cfg(feature = "audio")]
         audio: None,

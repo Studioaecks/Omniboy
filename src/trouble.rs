@@ -259,7 +259,6 @@ pub fn watch_for_crashes() {
 }
 
 /// Set when the system asked Omniboy to end.
-#[cfg(unix)]
 static ASKED_TO_END: AtomicBool = AtomicBool::new(false);
 
 /// From now on, when the system asks Omniboy to end (the account is
@@ -281,9 +280,80 @@ pub fn heed_the_system() {
     }
 }
 
-/// On Windows the system asks through the window, which is closed.
+/// On Windows the system asks through the window: `heed_the_session`.
 #[cfg(not(unix))]
 pub fn heed_the_system() {}
+
+/// Set when Windows asked whether the session may end.
+#[cfg(windows)]
+static ASKED_TO_SAVE: AtomicBool = AtomicBool::new(false);
+
+/// The window's own procedure, which ours hands every message on to.
+#[cfg(windows)]
+static WINDOW_PROCEDURE: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// From now on, when Windows is about to end the session (the account
+/// is signed out, the computer shut down or restarted), Omniboy is told
+/// and can save. Windows says so to the program's window, twice: first
+/// it asks whether the session may end, then it says that it does, and
+/// once that is answered the program may be ended at any moment. The
+/// window library passes neither on, so Omniboy listens in front of it.
+///
+/// What is heard has to be acted on before the answer is given. The one
+/// door from here into the game is the window's request to close, which
+/// the window library hands to Omniboy at once: it is sent, and Omniboy
+/// then finds out here what was really asked (`asked_to_save`,
+/// `asked_to_end`).
+///
+/// # Safety
+/// `window` must be a window of this thread, and this must be called
+/// once.
+#[cfg(windows)]
+pub unsafe fn heed_the_session(window: windows_sys::Win32::Foundation::HWND) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GWLP_WNDPROC, SetWindowLongPtrW};
+    let ours = session_ending
+        as unsafe extern "system" fn(
+            windows_sys::Win32::Foundation::HWND,
+            u32,
+            windows_sys::Win32::Foundation::WPARAM,
+            windows_sys::Win32::Foundation::LPARAM,
+        ) -> windows_sys::Win32::Foundation::LRESULT;
+    let theirs = unsafe { SetWindowLongPtrW(window, GWLP_WNDPROC, ours as usize as isize) };
+    WINDOW_PROCEDURE.store(theirs, Ordering::SeqCst);
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn session_ending(
+    window: windows_sys::Win32::Foundation::HWND,
+    message: u32,
+    w: windows_sys::Win32::Foundation::WPARAM,
+    l: windows_sys::Win32::Foundation::LPARAM,
+) -> windows_sys::Win32::Foundation::LRESULT {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CallWindowProcW, SendMessageW, WM_CLOSE, WM_ENDSESSION, WM_QUERYENDSESSION, WNDPROC,
+    };
+    let asked = match message {
+        WM_QUERYENDSESSION => Some(&ASKED_TO_SAVE),
+        // Told with a zero that the session goes on after all.
+        WM_ENDSESSION if w != 0 => Some(&ASKED_TO_END),
+        _ => None,
+    };
+    if let Some(asked) = asked {
+        asked.store(true, Ordering::SeqCst);
+        unsafe { SendMessageW(window, WM_CLOSE, 0, 0) };
+    }
+    let theirs: WNDPROC = unsafe { std::mem::transmute(WINDOW_PROCEDURE.load(Ordering::SeqCst)) };
+    unsafe { CallWindowProcW(theirs, window, message, w, l) }
+}
+
+/// True once, after Windows has asked whether the session may end: the
+/// moment to save, since the session may then end at any time.
+pub fn asked_to_save() -> bool {
+    #[cfg(windows)]
+    return ASKED_TO_SAVE.swap(false, Ordering::SeqCst);
+    #[cfg(not(windows))]
+    false
+}
 
 #[cfg(unix)]
 extern "C" fn asked(_: libc::c_int) {
@@ -292,10 +362,7 @@ extern "C" fn asked(_: libc::c_int) {
 
 /// True once the system has asked Omniboy to end.
 pub fn asked_to_end() -> bool {
-    #[cfg(unix)]
-    return ASKED_TO_END.load(Ordering::SeqCst);
-    #[cfg(not(unix))]
-    false
+    ASKED_TO_END.load(Ordering::SeqCst)
 }
 
 /// Unix calls this in the middle of the fault. Nothing may be locked or

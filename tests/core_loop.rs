@@ -248,6 +248,133 @@ fn tiny_saving_game() -> Vec<u8> {
     rom
 }
 
+/// A Game Boy program on a cartridge with a battery that never stops
+/// counting in the first byte of its save memory. Its save is never
+/// done changing, so Omniboy writes it at the slow pace only, or when it
+/// has a reason to.
+#[cfg(windows)]
+fn tiny_counting_game() -> Vec<u8> {
+    let mut rom = vec![0u8; 0x8000];
+    rom[0x100..0x104].copy_from_slice(&[0x00, 0xC3, 0x50, 0x01]);
+    rom[0x104..0x108].copy_from_slice(&[0xCE, 0xED, 0x66, 0x66]);
+    rom[0x134..0x13B].copy_from_slice(b"OMNIBOY");
+    rom[0x147] = 0x03; // memory and battery
+    rom[0x149] = 0x02; // 8 KB of save memory
+    let program: &[u8] = &[
+        0xF3, //             di
+        0x3E, 0x0A, //       ld a, 0x0A
+        0xEA, 0x00, 0x00, // ld [0x0000], a  ; open the cartridge memory
+        0x21, 0x00, 0xA0, // ld hl, 0xA000
+        0x34, //             inc [hl]
+        0x18, 0xFD, //       jr -3
+    ];
+    rom[0x150..0x150 + program.len()].copy_from_slice(program);
+    let sum = rom[0x134..0x14D]
+        .iter()
+        .fold(0u8, |x, &b| x.wrapping_sub(b).wrapping_sub(1));
+    rom[0x14D] = sum;
+    rom
+}
+
+/// Signing out, shutting down and restarting on Windows: the system asks
+/// each program's window whether the session may end, then says that it
+/// does, and ends the program soon after. Omniboy saves the game at the
+/// question and leaves in good order at the announcement. The test says
+/// to the window what the system would.
+///
+/// Needs OMNIBOY_TEST_CORE.
+#[cfg(windows)]
+#[test]
+fn windows_ending_the_session_saves_the_game_and_ends_omniboy() {
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{WM_ENDSESSION, WM_QUERYENDSESSION};
+
+    let _turn = ONE_CORE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(core_path) = std::env::var_os("OMNIBOY_TEST_CORE").map(PathBuf::from) else {
+        eprintln!("OMNIBOY_TEST_CORE is not set, skipping");
+        return;
+    };
+    let built = PathBuf::from(env!("CARGO_BIN_EXE_omniboy"));
+    let dir = std::env::temp_dir().join(format!("omniboy-session-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("games")).unwrap();
+    let program = dir.join(built.file_name().unwrap());
+    std::fs::copy(&built, &program).unwrap();
+    let game = dir.join("games/Counter.gb");
+    std::fs::write(&game, tiny_counting_game()).unwrap();
+    let said_file = dir.join("said.txt");
+    // Stopped when the test is over, however it ends.
+    struct Running(std::process::Child);
+    impl Drop for Running {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let mut running = Running(
+        Command::new(&program)
+            .arg("--windowed")
+            .arg("--core")
+            .arg(&core_path)
+            .arg(&game)
+            .args(["--frames", "100000"])
+            .stdout(Stdio::null())
+            .stderr(std::fs::File::create(&said_file).unwrap())
+            .spawn()
+            .unwrap(),
+    );
+    let window = on_windows::window_of(running.0.id(), "Omniboy", Duration::from_secs(120))
+        .expect("Omniboy's window");
+    // The game plays for a little while: well under the ten seconds
+    // after which its save is written whatever happens.
+    std::thread::sleep(Duration::from_secs(2));
+    let save = dir.join("omniboy-data/saves/Counter.sav");
+    let had_saved = save.is_file();
+    assert!(!had_saved, "a save that keeps changing is not written yet");
+
+    // "May the session end?" Omniboy saves before it answers, and does
+    // not stand in the way. The session may still go on, so it plays on.
+    let answer = on_windows::say(window, WM_QUERYENDSESSION, 0);
+    assert!(
+        matches!(answer, Some(yes) if yes != 0),
+        "asked whether the session may end, Omniboy answered {answer:?}"
+    );
+    assert!(save.is_file(), "the game is saved before the answer");
+    assert!(
+        running.0.try_wait().unwrap().is_none(),
+        "the session may go on, and so does the game"
+    );
+
+    // "The session ends." Omniboy leaves as by Save and quit.
+    let _ = on_windows::say(window, WM_ENDSESSION, 1);
+    let begun = Instant::now();
+    let ended = loop {
+        match running.0.try_wait().unwrap() {
+            Some(status) => break Some(status),
+            None if begun.elapsed() > Duration::from_secs(60) => break None,
+            None => std::thread::sleep(Duration::from_millis(50)),
+        }
+    };
+    let said = std::fs::read_to_string(&said_file).unwrap_or_default();
+    to_the_log(&format!(
+        "Windows ending the session: saved before the question {had_saved}, \
+         answered {answer:?}, ended {ended:?} after {:.2} s, and said:\n{said}",
+        begun.elapsed().as_secs_f64()
+    ));
+    let ended = ended.unwrap_or_else(|| panic!("Omniboy did not end\n{said}"));
+    assert!(ended.success(), "{ended:?}\n{said}");
+    assert!(
+        said.contains("the session may be about to end: the game is saved"),
+        "{said}"
+    );
+    assert!(said.contains("the system asked Omniboy to end"), "{said}");
+    // Left in good order: the game is not held against the next start.
+    assert!(!dir.join("omniboy-data/starting.txt").exists());
+    drop(running);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn the_cartridge_clock_travels_with_the_save() {
     let _turn = ONE_CORE.lock().unwrap_or_else(|e| e.into_inner());
