@@ -183,10 +183,11 @@ compatible with.
    those yourself, and a zip with a password has to be unpacked too.
 
 Everything Omniboy writes (settings, saves) goes in an `omniboy-data` folder
-beside the program. The clock of games that have one is kept with the save. If a save file sits next to your game file, Omniboy
-copies it in on first start and never changes your original. That is a
-`.sav` file of the game's name; for a dual-screen game a `.dsv` file, the
-kind the DeSmuME emulator writes, is taken as well.
+beside the program. The clock of games that have one is kept with the
+save. If a save file sits next to your game file, Omniboy copies it in on
+first start and never changes your original. That is a `.sav` file of the
+game's name; for a dual-screen game a `.dsv` file, the kind the DeSmuME
+emulator writes, is taken as well.
 
 When a Game Boy, Color or Advance game says it has saved, the save is
 on the drive within about a second, so the computer can be switched off
@@ -502,7 +503,11 @@ the other with `--reader /dev/pts/4`.
 | Teaching | `src/teach.rs`, `src/picture.rs` | Learns a game's bedroom PC from six moments the player shows, by memory and by picture. |
 | Handoff | `src/handoff.rs` | Gives the screen to the real system and notices when the player is back. |
 | Typing | `src/typing.rs` | Enters names typed on the real keyboard into the game's naming screen. |
-| Program | `src/main.rs`, `src/ui.rs`, `src/audio.rs` | Window, timing, input, menu, sound. |
+| Program | `src/main.rs`, `src/ui.rs`, `src/audio.rs`, `src/gamepad.rs` | Window, timing, input, menu, sound, controllers. |
+| Graphics card | `src/gl.rs` | Lends an OpenGL context to a core that draws with the graphics card, and reads the picture back. |
+| Cartridge reader | `src/reader.rs`, `src/cartridge.rs` | Copies a cartridge and its save from a GB Operator into the games folder. Only reads. |
+| Trial | `src/trial.rs` | `--try`: starts each game in a program of its own for ten seconds and reports what happened. |
+| Time and battery | `src/status.rs` | What a taskbar would tell, where the game fills the screen. |
 | Earlier saves | `src/earlier.rs` | Sets a game's save aside once a day before the game is started, keeps the last ten, and puts one back when the player goes back to it. |
 | Trouble | `src/trouble.rs` | Says what stopped Omniboy, a crashing emulator core included: in the log, on the terminal, and on Windows in a box when there is no terminal. |
 | Icon | `src/icon.rs`, `build.rs` | Omniboy's icon, drawn in code. The window shows it, and on Windows the build puts it into the program file. |
