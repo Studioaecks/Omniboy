@@ -13,7 +13,9 @@ use super::{GL_FOR_3D, Places, Session, gl, list_games, why_not_the_card};
 use omniboy::library::Platform;
 use omniboy::retro;
 use std::collections::HashSet;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::event::WindowEvent;
@@ -28,6 +30,18 @@ const LONGEST: Duration = Duration::from_secs(30);
 const LOOK_EVERY: u32 = 30;
 /// Slower than this share of full speed is too slow to play.
 const PLAYABLE: f64 = 0.9;
+/// How long one game may take in all, starting included, before it is
+/// given up: a core can hang as well as fall over.
+const PATIENCE: Duration = Duration::from_secs(120);
+
+/// How long one game may take: `PATIENCE`, or as many seconds as
+/// `OMNIBOY_TRY_PATIENCE` says, for a computer that needs longer.
+pub fn patience() -> Duration {
+    std::env::var("OMNIBOY_TRY_PATIENCE")
+        .ok()
+        .and_then(|seconds| seconds.trim().parse().ok())
+        .map_or(PATIENCE, Duration::from_secs)
+}
 
 pub struct Trial {
     pub places: Places,
@@ -35,6 +49,74 @@ pub struct Trial {
     /// Game files and folders of game files, as given.
     pub wanted: Vec<PathBuf>,
     pub frames: u32,
+    /// Try the games in this very program. Otherwise Omniboy is started
+    /// once more for each game: an emulator core that falls over or hangs
+    /// then takes only its own game with it, and the trial goes on to the
+    /// next.
+    pub here: bool,
+    /// How long a game in a program of its own is waited for.
+    pub patience: Duration,
+}
+
+/// One line of the report about a game.
+fn line(what: &str, text: &str) -> String {
+    format!("{:<9} {text}\n", format!("{what}:"))
+}
+
+/// The lines about one game. Tried in a program of its own, a game has
+/// them printed as they come: should its core fall over, what was found
+/// out until then has been said.
+struct Lines {
+    kept: Vec<(&'static str, String)>,
+    aloud: bool,
+}
+
+impl Lines {
+    fn push(&mut self, (what, text): (&'static str, String)) {
+        if self.aloud {
+            let mut out = std::io::stdout();
+            let _ = out.write_all(line(what, &text).as_bytes());
+            let _ = out.flush();
+        }
+        self.kept.push((what, text));
+    }
+}
+
+/// Reads all that a program started by the trial prints, while it runs.
+fn listen<R: Read + Send + 'static>(pipe: Option<R>) -> std::thread::JoinHandle<String> {
+    std::thread::spawn(move || {
+        let mut all = Vec::new();
+        if let Some(mut pipe) = pipe {
+            let _ = pipe.read_to_end(&mut all);
+        }
+        String::from_utf8_lossy(&all).into_owned()
+    })
+}
+
+/// The first lines of a report.
+fn opening() -> String {
+    let mut report = format!("Omniboy {} trying games\n", env!("CARGO_PKG_VERSION"));
+    if let Some(names) = names_note() {
+        report.push_str(&format!("{names}\n"));
+    }
+    report
+}
+
+/// The heading over a game's lines.
+fn heading(game: &Path) -> String {
+    format!(
+        "\n== {} ==\n",
+        game.file_name().unwrap_or_default().to_string_lossy()
+    )
+}
+
+/// The last line of a report.
+fn closing(tried: usize, failed: usize) -> String {
+    if tried == 0 {
+        "\nNo game files were found to try.\n".into()
+    } else {
+        format!("\n{} of {tried} started and ran.\n", tried - failed)
+    }
 }
 
 /// What trying the games came to.
@@ -66,6 +148,11 @@ impl Trial {
     /// draws with the graphics card can be lent a context.
     pub fn run(self) -> Outcome {
         let games = self.games();
+        if !self.here
+            && let Ok(program) = std::env::current_exe()
+        {
+            return self.try_apart(&program, &games);
+        }
         struct Runner<'a> {
             trial: &'a Trial,
             games: &'a [PathBuf],
@@ -101,32 +188,106 @@ impl Trial {
         })
     }
 
-    fn try_all(&self, games: &[PathBuf], lend: &mut Lender) -> Outcome {
-        let mut report = format!("Omniboy {} trying games\n", env!("CARGO_PKG_VERSION"));
-        if let Some(names) = names_note() {
-            report.push_str(&format!("{names}\n"));
+    /// Tries every game in a program of its own, one after the other.
+    fn try_apart(&self, program: &Path, games: &[PathBuf]) -> Outcome {
+        let mut report = opening();
+        let mut failed = 0;
+        for game in games {
+            let (lines, ok) = self.try_in_its_own(program, game);
+            report.push_str(&heading(game));
+            report.push_str(&lines);
+            failed += usize::from(!ok);
         }
+        report.push_str(&closing(games.len(), failed));
+        Outcome {
+            report,
+            tried: games.len(),
+            failed,
+        }
+    }
+
+    /// Starts Omniboy once more to try one game, waits for it and returns
+    /// the game's lines. A program that falls over, or does not come
+    /// back, is one more thing found out about the game.
+    fn try_in_its_own(&self, program: &Path, game: &Path) -> (String, bool) {
+        let mut command = Command::new(program);
+        command
+            .arg("--try-here")
+            .arg(game)
+            .args(["--frames", &self.frames.to_string()]);
+        if let Some(core) = &self.core {
+            command.arg("--core").arg(core);
+        }
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = match command.spawn() {
+            Ok(child) => child,
+            Err(e) => {
+                let why = format!("was not tried: Omniboy could not start itself once more ({e})");
+                return (line("result", &why), false);
+            }
+        };
+        let (printed, said) = (listen(child.stdout.take()), listen(child.stderr.take()));
+        let begun = Instant::now();
+        let ended = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break Some(status),
+                Ok(None) if begun.elapsed() < self.patience => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break None;
+                }
+            }
+        };
+        let mut lines = printed.join().unwrap_or_default();
+        let said = said.join().unwrap_or_default();
+        // What the core and Omniboy said along the way goes where it
+        // always went.
+        eprint!("{said}");
+        let ok = match ended {
+            Some(status) if status.success() => true,
+            // Tried, and found wanting in its own words.
+            Some(status) if status.code() == Some(1) && lines.contains("result:") => false,
+            Some(status) => {
+                let why = said
+                    .lines()
+                    .rev()
+                    .find(|line| line.starts_with("Omniboy was stopped by a fault"))
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("it ended without a word ({status})"));
+                lines.push_str(&line("result", &format!("stops Omniboy: {why}")));
+                false
+            }
+            None => {
+                let why = format!(
+                    "did not finish in {} s and was stopped: the core may have hung \
+                     (OMNIBOY_TRY_PATIENCE=600 waits ten minutes)",
+                    self.patience.as_secs()
+                );
+                lines.push_str(&line("result", &why));
+                false
+            }
+        };
+        (lines, ok)
+    }
+
+    fn try_all(&self, games: &[PathBuf], lend: &mut Lender) -> Outcome {
+        let mut report = opening();
         let mut failed = 0;
         for game in games {
             let (lines, ok) = self.try_one(game, lend);
-            report.push_str(&format!(
-                "\n== {} ==\n",
-                game.file_name().unwrap_or_default().to_string_lossy()
-            ));
+            report.push_str(&heading(game));
             for (what, text) in lines {
-                report.push_str(&format!("{:<9} {text}\n", format!("{what}:")));
+                report.push_str(&line(what, &text));
             }
             failed += usize::from(!ok);
         }
-        if games.is_empty() {
-            report.push_str("\nNo game files were found to try.\n");
-        } else {
-            report.push_str(&format!(
-                "\n{} of {} started and ran.\n",
-                games.len() - failed,
-                games.len()
-            ));
-        }
+        report.push_str(&closing(games.len(), failed));
         Outcome {
             report,
             tried: games.len(),
@@ -138,7 +299,10 @@ impl Trial {
     /// (what, text). The flag is false when the game did not start or
     /// showed nothing.
     fn try_one(&self, game: &Path, lend: &mut Lender) -> (Vec<(&'static str, String)>, bool) {
-        let mut lines = Vec::new();
+        let mut lines = Lines {
+            kept: Vec::new(),
+            aloud: self.here,
+        };
         let mut gl_version = None;
         let mut gl_name = String::new();
         let mut gl_problem = None;
@@ -159,7 +323,7 @@ impl Trial {
             Ok(session) => session,
             Err(e) => {
                 lines.push(("result", format!("does not start: {e:#}")));
-                return (lines, false);
+                return (lines.kept, false);
             }
         };
         let start_time = begun.elapsed();
@@ -322,7 +486,7 @@ impl Trial {
                     .into(),
             ));
         }
-        (lines, !blank)
+        (lines.kept, !blank)
     }
 }
 
@@ -430,6 +594,8 @@ mod tests {
             core: None,
             wanted: vec![dir.join("games")],
             frames: FRAMES,
+            here: true,
+            patience: PATIENCE,
         };
         // A folder is tried game file by game file.
         assert_eq!(trial.games(), [dir.join("games/letter.gb")]);

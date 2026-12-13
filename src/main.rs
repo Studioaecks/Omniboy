@@ -269,6 +269,10 @@ struct Options {
     session: bool,
     /// Games, or folders of games, to try without playing them.
     try_games: Vec<PathBuf>,
+    /// One game to try in this very program. A trial starts Omniboy once
+    /// more for each game with this, so that a core that falls over takes
+    /// only its own game with it.
+    try_here: Option<PathBuf>,
     /// How many frames each of them runs for.
     frames: Option<u32>,
     /// Copy the cartridge in the reader into the games folder and exit.
@@ -287,6 +291,7 @@ fn parse_args() -> Result<Option<Options>> {
         windowed: false,
         session: false,
         try_games: Vec::new(),
+        try_here: None,
         frames: None,
         read_cartridge: false,
         reader: None,
@@ -319,6 +324,10 @@ fn parse_args() -> Result<Option<Options>> {
                     .context("--try needs a game or a folder")?
                     .into(),
             ),
+            // Not in the help: Omniboy says this to itself.
+            Some("--try-here") => {
+                o.try_here = Some(args.next().context("--try-here needs a game")?.into())
+            }
             Some("--frames") => {
                 let value = args.next().context("--frames needs a number")?;
                 let frames = value.to_string_lossy().parse::<u32>().ok();
@@ -719,6 +728,9 @@ struct Session {
     /// True unless a built-in profile fits this exact game: the player
     /// can then show Omniboy where the PC is.
     teachable: bool,
+    /// Last, so that it is let go after the core has been closed: a crash
+    /// is told as this game's for as long as its core runs.
+    _playing: trouble::Playing,
 }
 
 impl Session {
@@ -818,6 +830,9 @@ impl Session {
             _ => None,
         };
         let file = unpacked.as_deref().unwrap_or(game);
+        // From here on machine code from elsewhere runs. Should it fall
+        // over, this is what Omniboy can still say.
+        let playing = trouble::playing(game, &core_path);
         let mut core = match Core::start_with_gl(&core_path, rom, file, &places.data, gl) {
             // A core built without graphics-card drawing, or a card it
             // cannot use, still leaves drawing by itself.
@@ -828,6 +843,10 @@ impl Session {
             }
             other => other?,
         };
+        // A core built with its own copy of the C library may have asked
+        // Windows to be told of faults in Omniboy's place.
+        #[cfg(windows)]
+        trouble::watch_for_crashes();
         if core.uses_gl() {
             report!("the core draws with the graphics card {card}");
         } else if three_d {
@@ -862,6 +881,7 @@ impl Session {
             label,
             info,
             teachable,
+            _playing: playing,
         })
     }
 
@@ -2696,6 +2716,7 @@ fn borrow_console() {
 fn main() {
     borrow_console();
     trouble::watch_for_faults();
+    trouble::watch_for_crashes();
     if let Err(e) = run() {
         trouble::tell(&format!("{e:#}"));
         std::process::exit(1);
@@ -2710,27 +2731,37 @@ fn run() -> Result<()> {
     // Known before anything can go wrong: an account that starts in the
     // game has no desktop to fall back to, which changes what is offered
     // when Omniboy cannot go on.
-    let playing = options.try_games.is_empty() && !options.read_cartridge;
+    let trying = !options.try_games.is_empty() || options.try_here.is_some();
+    let playing = !trying && !options.read_cartridge;
     let in_game_account = playing && account::is_desktop();
     trouble::IN_PLACE_OF_A_DESKTOP.store(in_game_account, std::sync::atomic::Ordering::Relaxed);
     let as_desktop = in_game_account || (playing && options.session);
     let mut places = Places::find()?;
-    if !options.try_games.is_empty() {
+    if trying {
         // A trial keeps to a data folder of its own, away from the saves.
         let report_file = places.data.join("try-report.txt");
         places.data = places.data.join("try");
         std::fs::create_dir_all(places.data.join("saves"))?;
+        let here = options.try_here.is_some();
         let outcome = trial::Trial {
             places,
             core: options.core,
-            wanted: options.try_games,
+            wanted: options
+                .try_here
+                .map_or(options.try_games, |game| vec![game]),
             frames: options.frames.unwrap_or(trial::FRAMES),
+            here,
+            patience: trial::patience(),
         }
         .run();
-        print!("{}", outcome.report);
-        match std::fs::write(&report_file, &outcome.report) {
-            Ok(()) => eprintln!("The report is also in {}", report_file.display()),
-            Err(e) => eprintln!("The report could not be written: {e}"),
+        // A game tried here has said its lines as it went, to the trial
+        // that started this program, which writes the report.
+        if !here {
+            print!("{}", outcome.report);
+            match std::fs::write(&report_file, &outcome.report) {
+                Ok(()) => eprintln!("The report is also in {}", report_file.display()),
+                Err(e) => eprintln!("The report could not be written: {e}"),
+            }
         }
         std::process::exit(if outcome.tried > 0 && outcome.failed == 0 {
             0
@@ -2751,6 +2782,7 @@ fn run() -> Result<()> {
     }
     let log = places.data.join("omniboy.log");
     trouble::keep_short(&log);
+    trouble::crashes_are_logged_in(&log);
     let _ = LOG.set(log);
     if let Some(note) = &config_note {
         report!("{note}");

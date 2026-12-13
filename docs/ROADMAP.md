@@ -82,6 +82,10 @@ Two rules hold for every version:
 - [x] Omniboy says what stopped it: started from inside its zip, a folder
       it may not write in, a fault of its own. On Windows that is a box
       where it used to do nothing (not yet seen on a Windows screen).
+- [x] An emulator core that falls over in the middle of a game is named
+      before the system ends Omniboy, with the game it was playing. A
+      trial of a folder of games goes on with the next game, and a core
+      that hangs is given up after two minutes.
 - [x] A save that cannot be written is told to the player, above the game
       and before the game is left.
 - [x] Saves from earlier days: the save as it stood at the first start

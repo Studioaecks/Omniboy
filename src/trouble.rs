@@ -5,10 +5,14 @@
 //! double-clicked, and one that stopped by a fault of its own simply
 //! vanished. What stops Omniboy is written to the log, printed where there
 //! is somewhere to print, and on Windows shown in a box when there is not.
+//!
+//! That goes for a fault in machine code too, which is most often an
+//! emulator core's: the system ends the program on the spot, and the last
+//! thing Omniboy does is say which game was played with which core.
 
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
 /// Set when Omniboy is the "desktop" of this account. When it stops there
 /// is nothing behind it, so the box also offers the ways out.
@@ -47,6 +51,261 @@ fn fault_words(fault: &str) -> String {
          up to ten seconds before is kept.\n\n{fault}\n\nThis is also written in \
          omniboy-data/omniboy.log beside the program. Sending us that file helps us mend it."
     )
+}
+
+/// What is being played, for the words about a crash. Those are put
+/// together where nothing may be locked and no memory asked for, so this
+/// is a finished thing behind a pointer, and an old one is never freed: a
+/// few letters for every game started.
+struct Now {
+    /// Windows puts its words together when the fault happens.
+    #[cfg(any(windows, test))]
+    game: String,
+    #[cfg(any(windows, test))]
+    core: String,
+    /// What is written on Unix, ready to be written.
+    #[cfg(unix)]
+    told: Told,
+}
+
+static NOW: AtomicPtr<Now> = AtomicPtr::new(std::ptr::null_mut());
+
+/// While this is held, a crash is told as having happened in this game.
+pub struct Playing(());
+
+/// Notes which game is about to be played with which core. An emulator
+/// core is machine code from elsewhere, and a fault in it ends Omniboy
+/// with no chance to say goodbye: this is what is then known.
+pub fn playing(game: &Path, core: &Path) -> Playing {
+    let name = |path: &Path| {
+        path.file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    let (game, core) = (name(game), name(core));
+    let now = Now {
+        #[cfg(unix)]
+        told: Told::about(Some((&game, &core))),
+        #[cfg(any(windows, test))]
+        game,
+        #[cfg(any(windows, test))]
+        core,
+    };
+    NOW.store(Box::into_raw(Box::new(now)), Ordering::SeqCst);
+    Playing(())
+}
+
+impl Drop for Playing {
+    fn drop(&mut self) {
+        NOW.store(std::ptr::null_mut(), Ordering::SeqCst);
+    }
+}
+
+/// What is said when a fault in machine code stops Omniboy: `what` kind of
+/// fault, `inside` which program file or library when that is known, and
+/// which (game, core) was `playing`.
+fn crash_words(what: &str, inside: Option<&str>, playing: Option<(&str, &str)>) -> String {
+    let mut words = match inside {
+        Some(file) => format!("Omniboy was stopped by a fault in {file}: {what}."),
+        None => format!("Omniboy was stopped by a fault in machine code: {what}."),
+    };
+    if let Some((game, core)) = playing {
+        words += &format!(" It happened while {game} was played with the core {core}");
+        words += match inside {
+            Some(file) if file.eq_ignore_ascii_case(core) => ", and is a fault of that core.",
+            Some(_) => ".",
+            None => ", and is most likely a fault of that core.",
+        };
+        words += " Omniboy could not save at that moment: what the game had saved before is kept.";
+    }
+    words
+}
+
+/// From now on a fault in machine code, Omniboy's own or an emulator
+/// core's, is written to the log and said to the player before the system
+/// ends the program. Until now Omniboy simply vanished.
+#[cfg(windows)]
+pub fn watch_for_crashes() {
+    use windows_sys::Win32::System::Diagnostics::Debug::SetUnhandledExceptionFilter;
+    unsafe { SetUnhandledExceptionFilter(Some(crashed)) };
+}
+
+/// The words for the fault codes that are met in practice.
+#[cfg(any(windows, test))]
+fn fault_named(code: u32) -> String {
+    let kind = match code {
+        0xC000_0005 => "it used memory that is not its own",
+        0xC000_001D => "an instruction this processor does not know",
+        0xC000_0094 | 0xC000_008E => "a division that cannot be done",
+        0xC000_00FD => "it ran out of room for its work (stack overflow)",
+        0xC000_0409 | 0xC000_0374 => "it found its own memory damaged",
+        0xE06D_7363 => "an error it did not deal with (a C++ exception)",
+        _ => "a fault",
+    };
+    format!("{kind}, code {code:08X}")
+}
+
+/// The file name of the program or library that holds an address.
+#[cfg(windows)]
+fn holder_of(address: *const std::ffi::c_void) -> Option<String> {
+    use windows_sys::Win32::System::LibraryLoader::{
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        GetModuleFileNameW, GetModuleHandleExW,
+    };
+    let mut module = std::ptr::null_mut();
+    let found = unsafe {
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            address.cast(),
+            &mut module,
+        )
+    };
+    if found == 0 {
+        return None;
+    }
+    let mut name = [0u16; 1024];
+    let length = unsafe { GetModuleFileNameW(module, name.as_mut_ptr(), name.len() as u32) };
+    let whole = String::from_utf16_lossy(&name[..(length as usize).min(name.len())]);
+    let file = whole.rsplit(['\\', '/']).next().unwrap_or_default();
+    (!file.is_empty()).then(|| file.to_string())
+}
+
+/// Windows calls this when a fault is about to end the program.
+#[cfg(windows)]
+unsafe extern "system" fn crashed(
+    info: *const windows_sys::Win32::System::Diagnostics::Debug::EXCEPTION_POINTERS,
+) -> i32 {
+    use windows_sys::Win32::System::Diagnostics::Debug::EXCEPTION_EXECUTE_HANDLER;
+    // A second fault while the first is being told is not told.
+    static TOLD: AtomicBool = AtomicBool::new(false);
+    if TOLD.swap(true, Ordering::SeqCst) {
+        return EXCEPTION_EXECUTE_HANDLER;
+    }
+    let record = unsafe { info.as_ref().and_then(|info| info.ExceptionRecord.as_ref()) };
+    let (code, address) = record.map_or((0, std::ptr::null()), |record| {
+        (
+            record.ExceptionCode as u32,
+            record.ExceptionAddress.cast_const(),
+        )
+    });
+    let inside = holder_of(address);
+    let now = unsafe { NOW.load(Ordering::SeqCst).as_ref() };
+    let words = crash_words(
+        &fault_named(code),
+        inside.as_deref(),
+        now.map(|now| (now.game.as_str(), now.core.as_str())),
+    );
+    super::report_line(words.clone());
+    show(&format!(
+        "{words}\n\nThis is also written in omniboy-data/omniboy.log beside the program. \
+         Sending us that file helps us mend it."
+    ));
+    EXCEPTION_EXECUTE_HANDLER
+}
+
+/// What is written when a fault ends Omniboy on Unix, in two parts with
+/// the kind of fault to go between them. It is written from inside the
+/// fault, where only the plainest writing is allowed.
+#[cfg(unix)]
+struct Told {
+    before: Vec<u8>,
+    after: Vec<u8>,
+}
+
+#[cfg(unix)]
+impl Told {
+    fn about(playing: Option<(&str, &str)>) -> Told {
+        let words = crash_words("\u{1}", None, playing);
+        let (before, after) = words.split_once('\u{1}').unwrap_or((&words, ""));
+        Told {
+            before: format!("\n{before}").into_bytes(),
+            after: format!("{after}\n").into_bytes(),
+        }
+    }
+}
+
+/// The words for a fault that happens while no game is played.
+#[cfg(unix)]
+static IDLE: std::sync::OnceLock<Told> = std::sync::OnceLock::new();
+
+/// The log, opened ahead of time: a file cannot be opened from inside a
+/// fault.
+#[cfg(unix)]
+static LOG: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
+/// From now on a fault in machine code, Omniboy's own or an emulator
+/// core's, is written to the terminal and the log before the system ends
+/// the program.
+#[cfg(unix)]
+pub fn watch_for_crashes() {
+    IDLE.get_or_init(|| Told::about(None));
+    for signal in [
+        libc::SIGSEGV,
+        libc::SIGBUS,
+        libc::SIGILL,
+        libc::SIGFPE,
+        libc::SIGABRT,
+    ] {
+        unsafe {
+            let mut action: libc::sigaction = std::mem::zeroed();
+            action.sa_sigaction = crashed as extern "C" fn(libc::c_int) as usize;
+            // Once only: after the words, the fault happens again and the
+            // system ends the program as it would have.
+            action.sa_flags = libc::SA_RESETHAND | libc::SA_ONSTACK;
+            libc::sigemptyset(&mut action.sa_mask);
+            libc::sigaction(signal, &action, std::ptr::null_mut());
+        }
+    }
+}
+
+/// Unix calls this in the middle of the fault. Nothing may be locked or
+/// allotted here, so everything is ready and only written out.
+#[cfg(unix)]
+extern "C" fn crashed(signal: libc::c_int) {
+    // A core that mends some faults by itself (one that translates the
+    // game's code does) has put its own listener in front of this one and
+    // passes on what it cannot mend, again and again. Whoever listens by
+    // now: the next time this fault ends the program.
+    unsafe { libc::signal(signal, libc::SIG_DFL) };
+    static TOLD: AtomicBool = AtomicBool::new(false);
+    if TOLD.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let what: &[u8] = match signal {
+        libc::SIGSEGV | libc::SIGBUS => b"it used memory that is not its own",
+        libc::SIGILL => b"an instruction this processor does not know",
+        libc::SIGFPE => b"a division that cannot be done",
+        libc::SIGABRT => b"it gave up by itself (abort)",
+        _ => b"a fault",
+    };
+    let now = unsafe { NOW.load(Ordering::SeqCst).as_ref() };
+    let Some(told) = now.map(|now| &now.told).or_else(|| IDLE.get()) else {
+        return;
+    };
+    for to in [2, LOG.load(Ordering::SeqCst)] {
+        if to < 0 {
+            continue;
+        }
+        for part in [told.before.as_slice(), what, told.after.as_slice()] {
+            unsafe { libc::write(to, part.as_ptr().cast(), part.len()) };
+        }
+    }
+}
+
+/// Tells the crash watcher where the log is, once Omniboy knows.
+pub fn crashes_are_logged_in(log: &Path) {
+    #[cfg(unix)]
+    if let Ok(file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log)
+    {
+        use std::os::fd::IntoRawFd;
+        LOG.store(file.into_raw_fd(), Ordering::SeqCst);
+    }
+    // On Windows the log is opened when it is needed.
+    #[cfg(not(unix))]
+    let _ = log;
 }
 
 /// True when the program was started straight out of the archive it came
@@ -214,6 +473,69 @@ mod tests {
         // No log at all is nothing to do.
         keep_short(&dir.join("none.log"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_crash_is_told_with_what_was_played_and_whose_fault_it_is() {
+        // Windows knows which file the fault is in.
+        let in_core = crash_words(
+            &fault_named(0xC000_0005),
+            Some("DESMUME_LIBRETRO.DLL"),
+            Some(("White.nds", "desmume_libretro.dll")),
+        );
+        assert_eq!(
+            in_core,
+            "Omniboy was stopped by a fault in DESMUME_LIBRETRO.DLL: it used memory that is \
+             not its own, code C0000005. It happened while White.nds was played with the core \
+             desmume_libretro.dll, and is a fault of that core. Omniboy could not save at that \
+             moment: what the game had saved before is kept."
+        );
+        let in_omniboy = crash_words(
+            &fault_named(0xC000_0094),
+            Some("omniboy.exe"),
+            Some(("Yellow.gb", "mgba_libretro.dll")),
+        );
+        assert!(in_omniboy.contains("a fault in omniboy.exe: a division that cannot be done"));
+        assert!(in_omniboy.contains("with the core mgba_libretro.dll. Omniboy could not save"));
+        assert!(!in_omniboy.contains("fault of that core"));
+        // Elsewhere only what was played is known.
+        let somewhere = crash_words(
+            "it gave up by itself (abort)",
+            None,
+            Some(("X.3ds", "a.so")),
+        );
+        assert!(somewhere.starts_with("Omniboy was stopped by a fault in machine code: it gave"));
+        assert!(somewhere.contains("with the core a.so, and is most likely a fault of that core."));
+        // On the start screen there is no game to name and no save to
+        // speak of.
+        assert_eq!(
+            crash_words(&fault_named(0x1234), Some("omniboy.exe"), None),
+            "Omniboy was stopped by a fault in omniboy.exe: a fault, code 00001234."
+        );
+    }
+
+    #[test]
+    fn what_is_played_is_noted_for_as_long_as_it_is_played() {
+        assert!(NOW.load(Ordering::SeqCst).is_null());
+        let held = playing(
+            Path::new("games/My game.gb"),
+            Path::new("cores/mgba_libretro.so"),
+        );
+        let now = unsafe { NOW.load(Ordering::SeqCst).as_ref() }.expect("noted");
+        assert_eq!(
+            (now.game.as_str(), now.core.as_str()),
+            ("My game.gb", "mgba_libretro.so")
+        );
+        #[cfg(unix)]
+        {
+            let before = String::from_utf8_lossy(&now.told.before);
+            let after = String::from_utf8_lossy(&now.told.after);
+            assert_eq!(before, "\nOmniboy was stopped by a fault in machine code: ");
+            assert!(after.starts_with(". It happened while My game.gb was played with"));
+            assert!(after.ends_with("is kept.\n"));
+        }
+        drop(held);
+        assert!(NOW.load(Ordering::SeqCst).is_null());
     }
 
     #[test]

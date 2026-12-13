@@ -1379,3 +1379,277 @@ fn the_3d_core_draws_with_a_lent_graphics_card() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// An emulator core that plays twenty frames of nothing and then writes
+/// to memory that is not its own, as source for `rustc`. Built with
+/// `--cfg hangs` it never comes back from its twenty-first frame instead.
+const A_CORE_THAT_FALLS_OVER: &str = r#"
+use std::ffi::c_void;
+use std::os::raw::{c_char, c_uint};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+#[repr(C)]
+pub struct SystemInfo {
+    library_name: *const c_char,
+    library_version: *const c_char,
+    valid_extensions: *const c_char,
+    need_fullpath: bool,
+    block_extract: bool,
+}
+
+#[repr(C)]
+pub struct AvInfo {
+    base_width: c_uint,
+    base_height: c_uint,
+    max_width: c_uint,
+    max_height: c_uint,
+    aspect_ratio: f32,
+    fps: f64,
+    sample_rate: f64,
+}
+
+static FRAMES: AtomicU32 = AtomicU32::new(0);
+
+#[no_mangle]
+pub extern "C" fn retro_api_version() -> c_uint {
+    1
+}
+#[no_mangle]
+pub extern "C" fn retro_set_environment(_: *const c_void) {}
+#[no_mangle]
+pub extern "C" fn retro_set_video_refresh(_: *const c_void) {}
+#[no_mangle]
+pub extern "C" fn retro_set_audio_sample(_: *const c_void) {}
+#[no_mangle]
+pub extern "C" fn retro_set_audio_sample_batch(_: *const c_void) {}
+#[no_mangle]
+pub extern "C" fn retro_set_input_poll(_: *const c_void) {}
+#[no_mangle]
+pub extern "C" fn retro_set_input_state(_: *const c_void) {}
+#[no_mangle]
+pub extern "C" fn retro_init() {}
+#[no_mangle]
+pub extern "C" fn retro_deinit() {}
+#[no_mangle]
+pub unsafe extern "C" fn retro_get_system_info(info: *mut SystemInfo) {
+    (*info).library_name = b"Falls over\0".as_ptr().cast();
+    (*info).library_version = b"1\0".as_ptr().cast();
+    (*info).valid_extensions = b"gb\0".as_ptr().cast();
+    (*info).need_fullpath = false;
+    (*info).block_extract = false;
+}
+#[no_mangle]
+pub unsafe extern "C" fn retro_get_system_av_info(info: *mut AvInfo) {
+    *info = AvInfo {
+        base_width: 160,
+        base_height: 144,
+        max_width: 160,
+        max_height: 144,
+        aspect_ratio: 0.0,
+        fps: 60.0,
+        sample_rate: 44100.0,
+    };
+}
+#[no_mangle]
+pub extern "C" fn retro_load_game(_: *const c_void) -> bool {
+    true
+}
+#[no_mangle]
+pub extern "C" fn retro_unload_game() {}
+#[no_mangle]
+pub unsafe extern "C" fn retro_run() {
+    if FRAMES.fetch_add(1, Ordering::SeqCst) == 20 {
+        #[cfg(hangs)]
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        #[cfg(not(hangs))]
+        std::ptr::write_volatile(16 as *mut u32, 1);
+    }
+}
+#[no_mangle]
+pub extern "C" fn retro_get_memory_data(_: c_uint) -> *mut c_void {
+    std::ptr::null_mut()
+}
+#[no_mangle]
+pub extern "C" fn retro_get_memory_size(_: c_uint) -> usize {
+    0
+}
+"#;
+
+/// Builds the core above into `dir` with the compiler that built this
+/// test, so it runs on every system and no core has to be named.
+fn a_core_built_here(dir: &Path, name: &str, hangs: bool) -> PathBuf {
+    use std::process::Command;
+
+    let source = dir.join("falls_over.rs");
+    std::fs::write(&source, A_CORE_THAT_FALLS_OVER).unwrap();
+    let core = dir.join(format!("{name}.{}", std::env::consts::DLL_EXTENSION));
+    // The compiler is beside the cargo that runs this test.
+    let beside =
+        Path::new(env!("CARGO")).with_file_name(format!("rustc{}", std::env::consts::EXE_SUFFIX));
+    let rustc = if beside.exists() {
+        beside
+    } else {
+        PathBuf::from("rustc")
+    };
+    let mut command = Command::new(&rustc);
+    command
+        .args(["--edition", "2021", "--crate-type", "cdylib", "-C"])
+        .args(["panic=abort", "-A", "warnings"]);
+    if hangs {
+        command.args(["--cfg", "hangs"]);
+    }
+    let made = command
+        .arg("-o")
+        .arg(&core)
+        .arg(&source)
+        .current_dir(dir)
+        .output()
+        .unwrap_or_else(|e| panic!("could not run {}: {e}", rustc.display()));
+    assert!(
+        made.status.success(),
+        "the test core was not built:\n{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    core
+}
+
+/// An emulator core is machine code from elsewhere, and the cores for the
+/// newer handhelds have never run a real game under Omniboy. When one
+/// falls over, the system ends Omniboy on the spot. Omniboy has to have
+/// said, by then, that it was a fault and whose, with the game and the
+/// core by name. And a trial of a folder of games has to go on with the
+/// next game: it is how a player finds out which of their games work.
+#[test]
+fn a_core_that_falls_over_is_named_and_the_trial_goes_on() {
+    use std::process::Command;
+
+    let _turn = ONE_CORE.lock().unwrap_or_else(|e| e.into_inner());
+    let built = PathBuf::from(env!("CARGO_BIN_EXE_omniboy"));
+    let dir = std::env::temp_dir().join(format!("omniboy-crash-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("games")).unwrap();
+    let program = dir.join(built.file_name().unwrap());
+    std::fs::copy(&built, &program).unwrap();
+    let core = a_core_built_here(&dir, "falls_over_libretro", false);
+    let core_name = core.file_name().unwrap().to_string_lossy().into_owned();
+    for name in ["First.gb", "Second.gb"] {
+        std::fs::write(dir.join("games").join(name), tiny_game()).unwrap();
+    }
+
+    // A trial of the folder: both games are tried, each in a program of
+    // its own, and the report says what stopped each.
+    let out = Command::new(&program)
+        .arg("--try")
+        .arg(dir.join("games"))
+        .arg("--core")
+        .arg(&core)
+        .output()
+        .unwrap();
+    let report = String::from_utf8_lossy(&out.stdout).into_owned();
+    let said = String::from_utf8_lossy(&out.stderr).into_owned();
+    to_the_log(&format!(
+        "a core that falls over, tried: Omniboy ended with {:?} and reported:\n{report}",
+        out.status
+    ));
+    assert_eq!(out.status.code(), Some(1), "{report}\n{said}");
+    assert!(report.contains("0 of 2 started and ran."), "{report}");
+    let kept = std::fs::read_to_string(dir.join("omniboy-data/try-report.txt")).unwrap();
+    assert_eq!(kept, report, "the report is kept as it was printed");
+    for game in ["First.gb", "Second.gb"] {
+        let about = report
+            .split(&format!("== {game} ==\n"))
+            .nth(1)
+            .unwrap_or_else(|| panic!("{game} is not in the report:\n{report}"))
+            .split("\n\n")
+            .next()
+            .unwrap();
+        // What was found out before the core fell over is there.
+        assert!(about.contains("system:   Game Boy"), "{about}");
+        let result = about
+            .lines()
+            .find(|line| line.starts_with("result:"))
+            .unwrap_or_else(|| panic!("{game} has no result:\n{about}"));
+        assert!(
+            result.contains("stops Omniboy: Omniboy was stopped by a fault in"),
+            "{result}"
+        );
+        assert!(
+            result.contains(&format!(
+                "while {game} was played with the core {core_name}"
+            )),
+            "{result}"
+        );
+        assert!(
+            result.contains("it used memory that is not its own"),
+            "{result}"
+        );
+        // Windows can tell which file the fault is in.
+        if cfg!(windows) {
+            assert!(
+                result.contains(&format!("a fault in {core_name}: ")),
+                "{result}"
+            );
+            assert!(result.contains("and is a fault of that core"), "{result}");
+        }
+    }
+    // The words were also printed where they always are.
+    assert!(said.contains("Omniboy was stopped by a fault in"), "{said}");
+
+    // A core that hangs is given up after a while, and said to have hung.
+    let hangs = a_core_built_here(&dir, "hangs_libretro", true);
+    let out = Command::new(&program)
+        .arg("--try")
+        .arg(dir.join("games/First.gb"))
+        .arg("--core")
+        .arg(&hangs)
+        .env("OMNIBOY_TRY_PATIENCE", "3")
+        .output()
+        .unwrap();
+    let report = String::from_utf8_lossy(&out.stdout).into_owned();
+    to_the_log(&format!(
+        "a core that hangs, tried: Omniboy ended with {:?} and reported:\n{report}",
+        out.status
+    ));
+    assert_eq!(out.status.code(), Some(1), "{report}");
+    assert!(
+        report.contains("result:   did not finish in 3 s and was stopped"),
+        "{report}"
+    );
+    assert!(report.contains("0 of 1 started and ran."), "{report}");
+
+    // Played, not tried: the words are in the log, which is all there is
+    // to read once Omniboy is gone. This needs a screen for the window.
+    let screen = ["DISPLAY", "WAYLAND_DISPLAY"]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some());
+    if cfg!(target_os = "linux") && !screen {
+        eprintln!("there is no screen to open a window on, skipping the played game");
+    } else {
+        let out = Command::new(&program)
+            .arg("--windowed")
+            .arg("--core")
+            .arg(&core)
+            .arg(dir.join("games/First.gb"))
+            .args(["--frames", "300"])
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        let log = std::fs::read_to_string(dir.join("omniboy-data/omniboy.log")).unwrap_or_default();
+        to_the_log(&format!(
+            "a core that falls over, played: Omniboy ended with {:?} and its log holds:\n{log}",
+            out.status
+        ));
+        assert!(!out.status.success(), "{:?}\n{said}", out.status);
+        let played = format!("It happened while First.gb was played with the core {core_name}");
+        for (place, words) in [("the terminal", &said), ("the log", &log)] {
+            assert!(
+                words.contains("Omniboy was stopped by a fault in"),
+                "{place}:\n{words}"
+            );
+            assert!(words.contains(&played), "{place}:\n{words}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -235,6 +235,12 @@ fault in the program itself stopped it. Started from a terminal, it
 prints the reason there. Once it has its data folder the reason is also
 written to `omniboy-data/omniboy.log`, which is the file to send us.
 
+An emulator core can fall over in the middle of a game, and the system
+then ends Omniboy on the spot. Omniboy still says that this is what
+happened, with the game and the core by name: in the log, on the
+terminal, and on Windows in a box, where it also names the file the fault
+is in. What the game had saved before is kept.
+
 A settings file (`omniboy-data/config.toml`) with a slip in it is not
 thrown away: Omniboy sets it aside as `config-unreadable.toml`, says so
 on the start screen and carries on with the usual settings.
@@ -253,6 +259,11 @@ folder of them (the folders right inside it are looked into as well):
 ```
 omniboy --try games
 ```
+
+Each game is tried in a program of its own, so a game whose core falls
+over or hangs is reported as that, and the trial goes on with the next.
+A game is given two minutes; `OMNIBOY_TRY_PATIENCE=600` in the
+environment gives each ten.
 
 On Windows, type `.\omniboy.exe --try games` in a terminal opened in the
 Omniboy folder. The report is printed and also written to
@@ -440,7 +451,7 @@ the other with `--reader /dev/pts/4`.
 | Typing | `src/typing.rs` | Enters names typed on the real keyboard into the game's naming screen. |
 | Program | `src/main.rs`, `src/ui.rs`, `src/audio.rs` | Window, timing, input, menu, sound. |
 | Earlier saves | `src/earlier.rs` | Sets a game's save aside once a day before the game is started, and keeps the last ten. |
-| Trouble | `src/trouble.rs` | Says what stopped Omniboy: in the log, on the terminal, and on Windows in a box when there is no terminal. |
+| Trouble | `src/trouble.rs` | Says what stopped Omniboy, a crashing emulator core included: in the log, on the terminal, and on Windows in a box when there is no terminal. |
 | Icon | `src/icon.rs`, `build.rs` | Omniboy's icon, drawn in code. The window shows it, and on Windows the build puts it into the program file. |
 
 Where this is going: [docs/ROADMAP.md](docs/ROADMAP.md).
