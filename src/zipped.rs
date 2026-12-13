@@ -176,6 +176,97 @@ pub fn holds_a_game(path: &Path) -> bool {
     is_zip(path) && !matches!(game_inside(path), Err(Problem::NoGame | Problem::Broken(_)))
 }
 
+/// What is known about the zips looked into before: whether each holds a
+/// game. Looking into a zip means opening it, and for a library of some
+/// thousand zips on a slow drive that takes the better part of a minute
+/// each time the games are listed. A zip that is as long and as old as it
+/// was the last time is not opened again.
+#[derive(Default)]
+pub struct Known {
+    /// For each zip: its length, when it was last changed (seconds), and
+    /// whether it holds a game.
+    zips: std::collections::HashMap<PathBuf, (u64, u64, bool)>,
+    /// The zips asked about since this was read: the others are of
+    /// folders no longer listed, and are forgotten when it is written.
+    asked: std::collections::HashSet<PathBuf>,
+    changed: bool,
+}
+
+impl Known {
+    /// Reads what an earlier run wrote down. A file that is missing or
+    /// makes no sense only means looking into the zips again.
+    pub fn read(file: &Path) -> Known {
+        let mut known = Known::default();
+        for line in std::fs::read_to_string(file).unwrap_or_default().lines() {
+            let mut parts = line.splitn(4, '\t');
+            let (Some(holds), Some(size), Some(changed), Some(path)) =
+                (parts.next(), parts.next(), parts.next(), parts.next())
+            else {
+                continue;
+            };
+            if let (Ok(size), Ok(changed)) = (size.parse(), changed.parse()) {
+                known
+                    .zips
+                    .insert(PathBuf::from(path), (size, changed, holds == "game"));
+            }
+        }
+        known
+    }
+
+    /// True for a zip worth showing among the games, see `holds_a_game`.
+    /// `about` is what the folder says about the file.
+    pub fn holds_a_game(&mut self, path: &Path, about: Option<&std::fs::Metadata>) -> bool {
+        let stamp = about.and_then(|about| {
+            let changed = about.modified().ok()?;
+            let changed = changed.duration_since(std::time::UNIX_EPOCH).ok()?;
+            Some((about.len(), changed.as_secs()))
+        });
+        let Some((size, changed)) = stamp else {
+            return holds_a_game(path);
+        };
+        self.asked.insert(path.to_path_buf());
+        if let Some(&(known_size, known_changed, holds)) = self.zips.get(path)
+            && (known_size, known_changed) == (size, changed)
+        {
+            return holds;
+        }
+        let holds = holds_a_game(path);
+        self.zips.insert(path.to_path_buf(), (size, changed, holds));
+        self.changed = true;
+        holds
+    }
+
+    /// Writes down what was found out, when there is something new.
+    /// Failing to is no trouble: the zips are looked into again.
+    pub fn write(&mut self, file: &Path) {
+        let before = self.zips.len();
+        self.zips.retain(|path, _| self.asked.contains(path));
+        if !self.changed && self.zips.len() == before {
+            return;
+        }
+        self.changed = false;
+        let mut lines: Vec<String> = self
+            .zips
+            .iter()
+            .filter_map(|(path, (size, changed, holds))| {
+                // A line for each, so a name that cannot be a line of
+                // text is left out and looked into each time.
+                let path = path.to_str()?;
+                if path.contains(['\n', '\r']) {
+                    return None;
+                }
+                let holds = if *holds { "game" } else { "none" };
+                Some(format!("{holds}\t{size}\t{changed}\t{path}\n"))
+            })
+            .collect();
+        lines.sort();
+        let unfinished = file.with_extension("tmp");
+        if std::fs::write(&unfinished, lines.concat()).is_ok() {
+            let _ = std::fs::rename(&unfinished, file);
+        }
+    }
+}
+
 /// Unpacks the game into memory. The zip's own checksum is checked.
 pub fn read(path: &Path, inside: &Inside) -> Result<Vec<u8>, Problem> {
     if inside.size > LARGEST {
@@ -320,6 +411,71 @@ mod tests {
 
     fn game() -> Vec<u8> {
         (0..40_000u32).map(|n| ((n * n) >> 7) as u8).collect()
+    }
+
+    #[test]
+    fn a_zip_is_looked_into_once_while_it_stays_as_it_is() {
+        let dir = folder("known");
+        let (with, without) = (dir.join("with.zip"), dir.join("without.zip"));
+        zip_of(&with, &[("Yellow.gb", &game())], false);
+        zip_of(&without, &[("letter.txt", b"not a game")], false);
+        let about = |path: &Path| std::fs::metadata(path).ok();
+        let notes = dir.join("zips.txt");
+
+        let mut known = Known::default();
+        assert!(known.holds_a_game(&with, about(&with).as_ref()));
+        assert!(!known.holds_a_game(&without, about(&without).as_ref()));
+        known.write(&notes);
+        let written = std::fs::read_to_string(&notes).unwrap();
+        assert_eq!(written.lines().count(), 2, "{written}");
+
+        // Something else of the same length and age is put in each one's
+        // place. Had the zips been opened again, the answers would turn
+        // around: they are the answers written down.
+        let swap = |path: &Path, other: &Path| {
+            let was = about(path).unwrap();
+            let mut bytes = std::fs::read(other).unwrap();
+            bytes.resize(was.len() as usize, 0);
+            std::fs::write(path, bytes).unwrap();
+            let file = File::options().write(true).open(path).unwrap();
+            file.set_modified(was.modified().unwrap()).unwrap();
+        };
+        let kept = std::fs::read(&with).unwrap();
+        swap(&with, &without);
+        let mut known = Known::read(&notes);
+        assert!(known.holds_a_game(&with, about(&with).as_ref()));
+        assert!(!known.holds_a_game(&without, about(&without).as_ref()));
+
+        // A zip that has changed since is looked into again.
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+        let file = File::options().write(true).open(&with).unwrap();
+        file.set_modified(later).unwrap();
+        drop(file);
+        assert!(!known.holds_a_game(&with, about(&with).as_ref()));
+        std::fs::write(&with, kept).unwrap();
+        let file = File::options().write(true).open(&with).unwrap();
+        file.set_modified(later + std::time::Duration::from_secs(5))
+            .unwrap();
+        drop(file);
+        assert!(known.holds_a_game(&with, about(&with).as_ref()));
+
+        // Without the folder's word on a file, the zip is simply opened.
+        assert!(known.holds_a_game(&with, None));
+
+        // What is written is what was asked about in this run: a zip of
+        // a folder that is no longer listed is forgotten.
+        let mut known = Known::read(&notes);
+        assert!(!known.holds_a_game(&without, about(&without).as_ref()));
+        known.write(&notes);
+        let written = std::fs::read_to_string(&notes).unwrap();
+        assert_eq!(written.lines().count(), 1, "{written}");
+        assert!(written.starts_with("none\t"), "{written}");
+        assert!(written.trim_end().ends_with("without.zip"), "{written}");
+
+        // Notes that make no sense are not believed.
+        std::fs::write(&notes, "game\tmany\tlong ago\tx.zip\nnonsense\n").unwrap();
+        let mut known = Known::read(&notes);
+        assert!(!known.holds_a_game(&without, about(&without).as_ref()));
     }
 
     #[test]

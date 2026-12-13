@@ -208,39 +208,81 @@ const SAVE_TROUBLE: &str = "The game cannot be saved here";
 const RECENT_GAMES: usize = 12;
 /// Rows of the game list that fit on the start screen.
 const LIST_ROWS: usize = 8;
+/// The file in the data folder that says which zips hold a game.
+const ZIPS_KNOWN: &str = "zips.txt";
 
 /// The game files in a folder and in the folders right inside it, so a
 /// folder with one folder for each game or each system is taken whole.
-fn games_in(folder: &Path) -> Vec<PathBuf> {
-    let is_game = |p: &Path| {
-        p.extension()
-            .and_then(|e| e.to_str())
-            .map(|e| e.to_ascii_lowercase())
-            .is_some_and(|e| {
-                matches!(e.as_str(), "gb" | "gbc" | "sgb" | "gba" | "nds")
-                    || library::EXTENSIONS_3D.contains(&e.as_str())
-                    // A zip counts when there is a game in it.
-                    || (e == "zip" && zipped::holds_a_game(p))
-            })
-    };
-    let inside = |folder: &Path| -> Vec<PathBuf> {
+/// `zips` is what is known of the zips from before.
+///
+/// A library can hold thousands of games, on a slow drive: each file is
+/// asked about once, and what the folder itself says is used where it
+/// says enough.
+fn games_in(folder: &Path, zips: &mut zipped::Known) -> Vec<PathBuf> {
+    /// One thing a folder holds. A link counts as what it leads to.
+    struct Held {
+        path: PathBuf,
+        is_dir: bool,
+        is_file: bool,
+        /// What the folder itself says about it, when that is about the
+        /// thing itself and not about a link to it.
+        entry: Option<std::fs::DirEntry>,
+    }
+    let inside = |folder: &Path| -> Vec<Held> {
         std::fs::read_dir(folder)
             .into_iter()
             .flatten()
             .flatten()
-            .map(|entry| entry.path())
+            .map(|entry| {
+                let path = entry.path();
+                match entry.file_type() {
+                    Ok(kind) if !kind.is_symlink() => Held {
+                        path,
+                        is_dir: kind.is_dir(),
+                        is_file: kind.is_file(),
+                        entry: Some(entry),
+                    },
+                    _ => Held {
+                        is_dir: path.is_dir(),
+                        is_file: path.is_file(),
+                        path,
+                        entry: None,
+                    },
+                }
+            })
             .collect()
     };
+    let mut is_game = |held: &Held| {
+        held.is_file
+            && held
+                .path
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.to_ascii_lowercase())
+                .is_some_and(|e| {
+                    matches!(e.as_str(), "gb" | "gbc" | "sgb" | "gba" | "nds")
+                        || library::EXTENSIONS_3D.contains(&e.as_str())
+                        // A zip counts when there is a game in it.
+                        || (e == "zip" && {
+                            let about = match &held.entry {
+                                Some(entry) => entry.metadata().ok(),
+                                None => std::fs::metadata(&held.path).ok(),
+                            };
+                            zips.holds_a_game(&held.path, about.as_ref())
+                        })
+                })
+    };
     let mut games = Vec::new();
-    for path in inside(folder) {
-        if path.is_dir() {
+    for held in inside(folder) {
+        if held.is_dir {
             games.extend(
-                inside(&path)
+                inside(&held.path)
                     .into_iter()
-                    .filter(|p| is_game(p) && p.is_file()),
+                    .filter(|held| is_game(held))
+                    .map(|held| held.path),
             );
-        } else if is_game(&path) && path.is_file() {
-            games.push(path);
+        } else if is_game(&held) {
+            games.push(held.path);
         }
     }
     games
@@ -250,19 +292,66 @@ fn games_in(folder: &Path) -> Vec<PathBuf> {
 /// which begin with the `games` folder beside Omniboy, by name, then games
 /// played lately from elsewhere.
 fn list_games(folders: &[PathBuf], recent: &[PathBuf]) -> Vec<PathBuf> {
+    list_games_knowing(folders, recent, &mut zipped::Known::default())
+}
+
+/// The same, with what is known of the zips from before.
+fn list_games_knowing(
+    folders: &[PathBuf],
+    recent: &[PathBuf],
+    zips: &mut zipped::Known,
+) -> Vec<PathBuf> {
     let mut games: Vec<PathBuf> = Vec::new();
-    for game in folders.iter().flat_map(|folder| games_in(folder)) {
-        if !games.contains(&game) {
-            games.push(game);
+    let mut listed = std::collections::HashSet::new();
+    for folder in folders {
+        for game in games_in(folder, zips) {
+            if listed.insert(game.clone()) {
+                games.push(game);
+            }
         }
     }
-    games.sort_by_key(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()));
+    games.sort_by_cached_key(|p| p.file_name().map(|n| n.to_string_lossy().to_lowercase()));
     for p in recent {
-        if !games.contains(p) && p.is_file() {
+        if !listed.contains(p) && p.is_file() {
+            listed.insert(p.clone());
             games.push(p.clone());
         }
     }
     games
+}
+
+/// Where the list goes when the player skips to another first letter:
+/// forward to the first game that begins with another letter than the
+/// picked one, back to the first game of the picked one's letter, or of
+/// the letter before when the picked game is that already. `letters` are
+/// the first letters of the games as listed.
+fn skip_a_letter(letters: &[Option<char>], pick: usize, forward: bool) -> usize {
+    let Some(&at) = letters.get(pick) else {
+        return pick;
+    };
+    if forward {
+        return (pick..letters.len())
+            .find(|&i| letters[i] != at)
+            .unwrap_or(letters.len() - 1);
+    }
+    let first_of = |i: usize| {
+        (0..=i)
+            .rev()
+            .take_while(|&j| letters[j] == letters[i])
+            .last()
+            .unwrap_or(i)
+    };
+    match first_of(pick) {
+        0 => 0,
+        first if first == pick => first_of(pick - 1),
+        first => first,
+    }
+}
+
+/// The first letter of a game's name, for skipping by letter.
+fn first_letter(game: &Path) -> Option<char> {
+    let name = game.file_name()?.to_string_lossy();
+    name.chars().next().and_then(|c| c.to_lowercase().next())
 }
 
 struct Options {
@@ -1313,6 +1402,8 @@ struct App {
     /// The saves of earlier days the running game can be started from
     /// again, as found when it was started.
     earlier: Vec<earlier::Kept>,
+    /// Which zips in the games folders hold a game, as far as looked.
+    zips: zipped::Known,
     /// The player is showing Omniboy where the PC is.
     lesson: Option<Lesson>,
     /// What was known about this game's PC before the lesson, put back if
@@ -1454,7 +1545,7 @@ impl App {
         if !path.is_dir() {
             return self.load_game(path, el);
         }
-        let found = games_in(path).len();
+        let found = games_in(path, &mut self.zips).len();
         if found == 0 {
             self.note = Some("There are no game files in that folder.".into());
             return;
@@ -1476,7 +1567,8 @@ impl App {
     /// Goes to the start screen with a fresh list of games. The game played
     /// last is the one picked.
     fn show_games(&mut self) {
-        self.games = list_games(&self.game_folders(), &self.config.recent);
+        self.games = list_games_knowing(&self.game_folders(), &self.config.recent, &mut self.zips);
+        self.zips.write(&self.places.data.join(ZIPS_KNOWN));
         self.locked = self.games.iter().map(|g| library::is_locked(g)).collect();
         self.pick = self
             .config
@@ -1845,6 +1937,8 @@ impl App {
                 let keys = [
                     (pad::UP, KeyCode::ArrowUp),
                     (pad::DOWN, KeyCode::ArrowDown),
+                    (pad::LEFT, KeyCode::ArrowLeft),
+                    (pad::RIGHT, KeyCode::ArrowRight),
                     (pad::A, KeyCode::Enter),
                     (pad::B, KeyCode::Backspace),
                 ];
@@ -2357,6 +2451,29 @@ impl App {
             Screen::NeedGame if matches!(code, KeyCode::ArrowDown | KeyCode::KeyS) => {
                 self.pick = (self.pick + 1).min(self.games.len().saturating_sub(1));
             }
+            // A long list: a page at a time, to either end, and from one
+            // first letter to the next.
+            Screen::NeedGame if code == KeyCode::PageUp => {
+                self.pick = self.pick.saturating_sub(LIST_ROWS);
+            }
+            Screen::NeedGame if code == KeyCode::PageDown => {
+                self.pick = (self.pick + LIST_ROWS).min(self.games.len().saturating_sub(1));
+            }
+            Screen::NeedGame if code == KeyCode::Home => self.pick = 0,
+            Screen::NeedGame if code == KeyCode::End => {
+                self.pick = self.games.len().saturating_sub(1);
+            }
+            Screen::NeedGame
+                if matches!(
+                    code,
+                    KeyCode::ArrowLeft | KeyCode::KeyA | KeyCode::ArrowRight | KeyCode::KeyD
+                ) =>
+            {
+                let letters: Vec<Option<char>> =
+                    self.games.iter().map(|game| first_letter(game)).collect();
+                let forward = matches!(code, KeyCode::ArrowRight | KeyCode::KeyD);
+                self.pick = skip_a_letter(&letters, self.pick, forward);
+            }
             Screen::NeedGame if matches!(code, KeyCode::Enter | KeyCode::NumpadEnter) => {
                 if let Some(game) = self.games.get(self.pick).cloned() {
                     // The press that picked the game is not for the game.
@@ -2584,7 +2701,11 @@ impl App {
                     let below = top + (5 + rows as i32) * line;
                     let more = self.games.len() - rows;
                     if more > 0 {
-                        let text = format!("{} of {}", self.pick + 1, self.games.len());
+                        let text = format!(
+                            "{} of {}  Left/Right: next letter",
+                            self.pick + 1,
+                            self.games.len()
+                        );
                         c.text_centred(below - line / 2, scale, ui::SHADE, &text);
                     }
                     c.text_centred(below + line, scale, ui::SHADE, "Enter to play");
@@ -3115,6 +3236,7 @@ fn run() -> Result<()> {
     };
     let claim = claim(&places.data);
     let stop_after = options.frames;
+    let zips = zipped::Known::read(&places.data.join(ZIPS_KNOWN));
     let mut app = App {
         claim,
         places,
@@ -3143,6 +3265,7 @@ fn run() -> Result<()> {
         gamepads: gamepad::Gamepads::open(),
         as_desktop,
         earlier: Vec::new(),
+        zips,
         lesson: None,
         set_aside: None,
         ctrl: false,
@@ -3508,6 +3631,70 @@ mod tests {
 #[cfg(test)]
 mod list_tests {
     use super::*;
+
+    #[test]
+    fn a_long_list_is_skipped_through_by_first_letter() {
+        let names = [
+            "1942.gb",
+            "Alleyway.gb",
+            "asteroids.gb",
+            "Amazing.gb",
+            "Blue.gb",
+            "Crystal.gbc",
+            "crystal 2.gbc",
+            "Yellow.gb",
+        ];
+        let letters: Vec<Option<char>> = names
+            .iter()
+            .map(|name| first_letter(Path::new("games").join(name).as_path()))
+            .collect();
+        assert_eq!(letters[1], Some('a'));
+        assert_eq!(letters[2], Some('a'), "capitals and small letters alike");
+        // Forward: the first game of the next letter, and the last game
+        // when there is no next letter.
+        assert_eq!(skip_a_letter(&letters, 0, true), 1);
+        assert_eq!(skip_a_letter(&letters, 1, true), 4);
+        assert_eq!(skip_a_letter(&letters, 3, true), 4);
+        assert_eq!(skip_a_letter(&letters, 4, true), 5);
+        assert_eq!(skip_a_letter(&letters, 6, true), 7);
+        assert_eq!(skip_a_letter(&letters, 7, true), 7);
+        // Back: the first game of this letter, then of the one before.
+        assert_eq!(skip_a_letter(&letters, 7, false), 5);
+        assert_eq!(skip_a_letter(&letters, 6, false), 5);
+        assert_eq!(skip_a_letter(&letters, 5, false), 4);
+        assert_eq!(skip_a_letter(&letters, 4, false), 1);
+        assert_eq!(skip_a_letter(&letters, 3, false), 1);
+        assert_eq!(skip_a_letter(&letters, 1, false), 0);
+        assert_eq!(skip_a_letter(&letters, 0, false), 0);
+        // No games, or a pick past the end.
+        assert_eq!(skip_a_letter(&[], 0, true), 0);
+        assert_eq!(skip_a_letter(&letters, 99, false), 99);
+    }
+
+    #[test]
+    fn a_library_of_thousands_is_listed_at_once() {
+        let dir = std::env::temp_dir().join(format!("omniboy-many-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for folder in ["Game Boy", "Advance"] {
+            std::fs::create_dir_all(dir.join(folder)).unwrap();
+        }
+        for n in 0..4000 {
+            let folder = if n % 2 == 0 { "Game Boy" } else { "Advance" };
+            let ending = if n % 2 == 0 { "gb" } else { "gba" };
+            std::fs::write(dir.join(folder).join(format!("Game {n:04}.{ending}")), b"x").unwrap();
+        }
+        let begun = Instant::now();
+        // The folder named twice, as when it is both dropped and given.
+        let games = list_games(&[dir.clone(), dir.clone()], &[]);
+        let took = begun.elapsed();
+        assert_eq!(games.len(), 4000);
+        assert!(games[0].ends_with("Game Boy/Game 0000.gb"));
+        assert!(games[3999].ends_with("Advance/Game 3999.gba"));
+        // Comparing every game with every other took seconds here. A
+        // slow machine gets many times what it takes now.
+        assert!(took < Duration::from_secs(2), "{took:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn the_game_list_holds_the_folder_then_other_recent_games() {

@@ -151,6 +151,12 @@ compatible with.
    the game you played last, and **Change game** in its menu brings the
    list back.
 
+   In a long list, Page Up and Page Down move a screenful, Home and End
+   go to either end, and the left and right arrows (or left and right on
+   a controller) skip to the next first letter. A library of thousands
+   is listed at once; Omniboy notes in `omniboy-data/zips.txt` which zips
+   hold a game, so that it opens each zip only once.
+
    Games and folders may be named in any language and alphabet.
 
    If your games already live somewhere else, drop that folder onto the

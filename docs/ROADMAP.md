@@ -67,6 +67,10 @@ Two rules hold for every version:
 - [x] Games that live elsewhere: a folder dropped on the window, or named
       with `--games`, is listed on the start screen with the folders right
       inside it, and its games stay where they are.
+- [x] A library of thousands of games: the list is there at once (six
+      thousand games took a second to list and take a fiftieth of that),
+      each zip is opened only once, and the list is paged through and
+      skipped through by first letter.
 - [x] A game kept in a zip plays straight out of it: Game Boy, Color,
       Advance and dual-screen games, one game to a zip. The zip is only
       read.

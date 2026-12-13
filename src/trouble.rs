@@ -48,7 +48,7 @@ pub fn watch_for_faults() {
 fn fault_words(fault: &str) -> String {
     format!(
         "Omniboy stopped because of a fault in the program itself. What your game had saved \
-         up to ten seconds before is kept.\n\n{fault}\n\nThis is also written in \
+         before is kept.\n\n{fault}\n\nThis is also written in \
          omniboy-data/omniboy.log beside the program. Sending us that file helps us mend it."
     )
 }
