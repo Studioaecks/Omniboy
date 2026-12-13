@@ -241,6 +241,13 @@ happened, with the game and the core by name: in the log, on the
 terminal, and on Windows in a box, where it also names the file the fault
 is in. What the game had saved before is kept.
 
+Omniboy starts the game you played last. When that game ended Omniboy
+the last time (its core fell over, or hung until you closed Omniboy by
+force), it is not started by itself again: Omniboy shows the game list
+and says so, and Enter tries the game once more. That way a game that
+does not work cannot stand between you and the others, which matters most
+in an account that starts in the game.
+
 A settings file (`omniboy-data/config.toml`) with a slip in it is not
 thrown away: Omniboy sets it aside as `config-unreadable.toml`, says so
 on the start screen and carries on with the usual settings.

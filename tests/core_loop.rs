@@ -1270,6 +1270,8 @@ fn the_program_plays_in_its_window_and_closes_by_itself() {
         assert_eq!(save.len(), 0x8000 + 48, "save memory plus the clock");
         let settings = std::fs::read_to_string(dir.join("omniboy-data/config.toml")).unwrap();
         assert!(settings.contains("Clock.gb"), "{settings}");
+        // Left in good order, no game is held against the next start.
+        assert!(!dir.join("omniboy-data/starting.txt").exists());
         // It had no save when it was first started, so none was set
         // aside. Started again, the save it now has is kept as it stands
         // before the game goes on with it.
@@ -1656,6 +1658,41 @@ fn a_core_that_falls_over_is_named_and_the_trial_goes_on() {
             );
             assert!(words.contains(&played), "{place}:\n{words}");
         }
+
+        // Started again with no game named, Omniboy would play the game
+        // it played last. That game ended it, so this time it shows the
+        // list and says why, where it would have fallen over again: the
+        // player gets past a game that does not work, also in an account
+        // that starts in the game.
+        let out = Command::new(&program)
+            .arg("--windowed")
+            .arg("--core")
+            .arg(&core)
+            .args(["--frames", "30"])
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        to_the_log(&format!(
+            "started again after the fall: Omniboy ended with {:?} and said:\n{said}",
+            out.status
+        ));
+        assert_eq!(out.status.code(), Some(1), "{said}");
+        assert!(
+            said.contains("First.gb did not get going last time, so it was not started"),
+            "{said}"
+        );
+        assert!(!said.contains("Omniboy was stopped by a fault"), "{said}");
+        // Asked for by name, the game is tried again all the same.
+        let out = Command::new(&program)
+            .arg("--windowed")
+            .arg("--core")
+            .arg(&core)
+            .arg(dir.join("games/First.gb"))
+            .args(["--frames", "300"])
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(said.contains("Omniboy was stopped by a fault in"), "{said}");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1708,7 +1745,7 @@ fn double_clicked_a_core_that_falls_over_is_told_in_a_box() {
         None,
         "it waits for the player"
     );
-    started.press(the_box, on_windows::OK);
+    assert!(started.press(the_box, "OK"), "the box has an OK button");
     // An access violation, as the system counts it.
     assert_eq!(started.ended(Duration::from_secs(30)), Some(0xC000_0005));
     let log = std::fs::read_to_string(dir.join("omniboy-data/omniboy.log")).unwrap_or_default();

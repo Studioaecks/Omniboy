@@ -124,7 +124,7 @@ fn double_clicked_inside_its_zip_omniboy_says_so_in_a_box() {
         None,
         "it waits for the player"
     );
-    started.press(the_box, on_windows::OK);
+    assert!(started.press(the_box, "OK"), "the box has an OK button");
     assert_eq!(started.ended(Duration::from_secs(30)), Some(1));
     assert!(!folder.join("omniboy-data").exists());
     std::fs::remove_dir_all(&dir).ok();

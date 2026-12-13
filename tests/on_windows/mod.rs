@@ -17,13 +17,10 @@ use windows_sys::Win32::System::Threading::{
     TerminateProcess, WaitForSingleObject,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, GetClassNameW, GetWindowTextW, GetWindowThreadProcessId,
-    PostMessageW, WM_COMMAND,
+    EnumChildWindows, EnumWindows, GetClassNameW, GetDlgCtrlID, GetWindowTextW,
+    GetWindowThreadProcessId, PostMessageW, WM_COMMAND,
 };
 use windows_sys::core::BOOL;
-
-/// The button a box with one button has, and the first of two.
-pub const OK: i32 = 1;
 
 /// A program started by `double_click`. It is stopped when this is let
 /// go, so that a test that fails leaves nothing running.
@@ -109,6 +106,24 @@ unsafe extern "system" fn gather(part: HWND, words: LPARAM) -> BOOL {
     1
 }
 
+/// What `EnumChildWindows` is looking for: the button with these words.
+struct Wanted {
+    label: String,
+    found: Option<HWND>,
+}
+
+unsafe extern "system" fn find_button(part: HWND, wanted: LPARAM) -> BOOL {
+    let wanted = unsafe { &mut *(wanted as *mut Wanted) };
+    // An "&" marks the letter that presses the button from the keyboard.
+    if name_of(part, GetClassNameW).eq_ignore_ascii_case("Button")
+        && name_of(part, GetWindowTextW).replace('&', "") == wanted.label
+    {
+        wanted.found = Some(part);
+        return 0;
+    }
+    1
+}
+
 impl Started {
     /// The number the program ended with, or None when it is still
     /// running after `wait`.
@@ -154,9 +169,27 @@ impl Started {
         }
     }
 
-    /// Presses a button of the box.
-    pub fn press(&self, the_box: HWND, button: i32) {
-        unsafe { PostMessageW(the_box, WM_COMMAND, button as usize, 0) };
+    /// Presses the button of the box that carries these words. False
+    /// when the box has no such button. The button is told to the box by
+    /// the number the box itself gave it: a box with OK alone does not
+    /// number that button the way a box with more buttons does.
+    pub fn press(&self, the_box: HWND, label: &str) -> bool {
+        let mut wanted = Wanted {
+            label: label.to_string(),
+            found: None,
+        };
+        unsafe {
+            EnumChildWindows(
+                the_box,
+                Some(find_button),
+                &mut wanted as *mut Wanted as LPARAM,
+            )
+        };
+        let Some(button) = wanted.found else {
+            return false;
+        };
+        let number = unsafe { GetDlgCtrlID(button) };
+        unsafe { PostMessageW(the_box, WM_COMMAND, number as usize, button as LPARAM) != 0 }
     }
 }
 

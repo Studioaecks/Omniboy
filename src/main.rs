@@ -687,6 +687,46 @@ impl Unsaved {
     }
 }
 
+/// The file in the data folder that names the game being started. It is
+/// there from the moment a game is handed to its core until the game has
+/// run for a while or was left in good order. Found at the next start, it
+/// says that this game ended Omniboy: by a core that fell over, or one
+/// that hung until the player gave up.
+const STARTING: &str = "starting.txt";
+
+/// A game that has run this many frames has got going.
+const GOT_GOING: u32 = 600;
+
+/// Notes that `game` is about to be started.
+fn note_starting(data: &Path, game: &Path) {
+    let _ = std::fs::write(data.join(STARTING), game.to_string_lossy().as_bytes());
+}
+
+/// The game got going, or was left in good order.
+fn started_well(data: &Path) {
+    let _ = std::fs::remove_file(data.join(STARTING));
+}
+
+/// The game that was being started when Omniboy last ended without
+/// getting it going, if there is one.
+fn never_got_going(data: &Path) -> Option<PathBuf> {
+    let game = std::fs::read_to_string(data.join(STARTING)).ok()?;
+    (!game.trim().is_empty()).then(|| PathBuf::from(game.trim()))
+}
+
+/// What the start screen says about a game that was not started by
+/// itself because it ended Omniboy the last time.
+fn not_started_words(game: &Path) -> String {
+    let name = game
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    format!(
+        "{} did not get going last time, so it was not started. Enter tries it again.",
+        fit(&name, 30)
+    )
+}
+
 /// Brings in the save that sits beside the game, the first time the game
 /// is played, and returns where Omniboy keeps the game's save. Omniboy
 /// works on its copy: the player's own save file is never changed.
@@ -1261,6 +1301,8 @@ struct App {
     /// Frames of the game played so far, and after how many to save and
     /// close when Omniboy was started to play by itself (`--frames`).
     played: u32,
+    /// Frames the game now running has been played.
+    since_start: u32,
     stop_after: Option<u32>,
     /// Omniboy is closing because it could not do what it was started
     /// for, and should end with a failure.
@@ -1295,6 +1337,10 @@ impl App {
                 None
             }
         };
+        // Should the core fall over or hang from here on, the next start
+        // finds this and does not walk into the same game by itself.
+        note_starting(&self.places.data, game);
+        self.since_start = 0;
         match Session::start(game, &self.places, self.options.core.as_deref(), &mut lend) {
             Ok(session) => {
                 #[cfg(feature = "audio")]
@@ -1317,6 +1363,8 @@ impl App {
                 self.unsaved = Unsaved::at_start(can_keep_saves(&self.places.data.join("saves")));
             }
             Err(e) => {
+                // It did not start, and said why: nothing fell over.
+                started_well(&self.places.data);
                 report!("{e:#}");
                 self.show_games();
                 self.note = Some(format!("{e:#}"));
@@ -1624,6 +1672,10 @@ impl App {
                     self.save();
                 }
                 self.played += 1;
+                self.since_start += 1;
+                if self.since_start == GOT_GOING {
+                    started_well(&self.places.data);
+                }
                 if self.stop_after.is_some_and(|frames| self.played >= frames) {
                     let safe = self.save();
                     report!(
@@ -1751,6 +1803,7 @@ impl App {
         self.note = match item {
             Item::Back => None,
             Item::ChangeGame => {
+                started_well(&self.places.data);
                 self.lesson = None;
                 self.session = None;
                 self.unsaved = Unsaved::default();
@@ -1953,6 +2006,12 @@ impl App {
 
     fn quit(&mut self, el: &ActiveEventLoop) {
         self.save();
+        // Leaving a game in good order is not the game ending Omniboy.
+        // Leaving the start screen says nothing about the game that put
+        // the player there.
+        if self.session.is_some() {
+            started_well(&self.places.data);
+        }
         self.session = None;
         el.exit();
     }
@@ -2569,6 +2628,21 @@ impl ApplicationHandler for App {
                 report!("another Omniboy is already running from this folder");
                 self.screen = Screen::Twice;
             }
+            // The game played last is not started by itself when it ended
+            // Omniboy the last time: the player would never get past it,
+            // least of all in an account that starts in the game. A game
+            // named on the command line was asked for and is started.
+            (_, Some(game))
+                if self.options.game.is_none()
+                    && never_got_going(&self.places.data).as_deref() == Some(&game) =>
+            {
+                report!(
+                    "{} was being started when Omniboy last ended, so it is not started by itself",
+                    game.display()
+                );
+                self.show_games();
+                self.note = Some(not_started_words(&game));
+            }
             (_, Some(game)) => self.load_game(&game, el),
             (_, None) => self.show_games(),
         }
@@ -2835,6 +2909,7 @@ fn run() -> Result<()> {
         next_tick: Instant::now(),
         frames_since_save: 0,
         played: 0,
+        since_start: 0,
         stop_after,
         failed: false,
         #[cfg(feature = "audio")]
@@ -2973,6 +3048,39 @@ mod tests {
         assert!(lines[0].starts_with("a_libretro.dll: could not be loaded ("));
         assert!(lines[1].starts_with("b_libretro.so: could not be loaded ("));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_game_that_never_got_going_is_remembered_until_one_does() {
+        let data = std::env::temp_dir().join(format!("omniboy-starting-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&data);
+        std::fs::create_dir_all(&data).unwrap();
+        assert_eq!(never_got_going(&data), None);
+        let game = Path::new("/games/Pocket Monsters White Version (long name).nds");
+        note_starting(&data, game);
+        assert_eq!(never_got_going(&data).as_deref(), Some(game));
+        // Found again by an Omniboy started later, for as long as no game
+        // has got going.
+        assert_eq!(never_got_going(&data).as_deref(), Some(game));
+        started_well(&data);
+        assert_eq!(never_got_going(&data), None);
+        // Nothing to take away is no trouble.
+        started_well(&data);
+        // The words fit the three lines a note may take in the smallest
+        // window, with the longest name they are given.
+        let words = not_started_words(game);
+        assert!(
+            words.starts_with("Pocket Monsters White Versi... did not get going"),
+            "{words}"
+        );
+        assert!(words.ends_with("Enter tries it again."), "{words}");
+        assert!(
+            wrap(&words, 38, 3)
+                .iter()
+                .all(|line| !line.ends_with("...")),
+            "{words}"
+        );
+        std::fs::remove_dir_all(&data).ok();
     }
 
     #[test]
