@@ -223,6 +223,12 @@ volume keys may do nothing by themselves, so there Omniboy answers them:
 louder, quieter and sound off, shown along the bottom for a moment. On a
 normal desktop those keys are left to the system.
 
+The menu and the start screen also tell the time of day, written as
+your system writes it, and on a laptop how full the battery is. While
+the battery is at a tenth or less and no charger is in, a small mark in
+the corner of the game says so, as the handheld's power light went red.
+(The battery is read on Windows and Linux, not yet on macOS.)
+
 One Omniboy at a time plays from a folder. Two would write over each
 other's saves: the one waiting behind your desktop, say, and a second one
 started because the first seemed gone. A second one says so and starts no

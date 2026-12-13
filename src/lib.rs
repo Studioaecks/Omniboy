@@ -8,6 +8,7 @@ pub mod picture;
 pub mod profile;
 pub mod reader;
 pub mod retro;
+pub mod status;
 pub mod teach;
 pub mod typing;
 pub mod ui;

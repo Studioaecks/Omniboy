@@ -21,6 +21,7 @@ use omniboy::library::{self, Match, Platform};
 use omniboy::picture::Grid;
 use omniboy::profile::{Profile, Watcher};
 use omniboy::retro::{self, Core, pad};
+use omniboy::status;
 use omniboy::teach::{self, Lesson};
 use omniboy::typing::Typist;
 use omniboy::ui::{self, Canvas, Fit};
@@ -221,6 +222,18 @@ fn turned(step: u8, up: bool) -> u8 {
 /// For how many frames the volume is shown over the game after one of the
 /// keyboard's volume keys was pressed.
 const VOLUME_SHOWN: u32 = 90;
+
+/// After how many frames the battery is looked at again: ten seconds.
+const BATTERY_LOOK: u32 = 600;
+
+/// The time of day and, on a computer with a battery, how full it is:
+/// what a taskbar would show, for the menu and the start screen.
+fn time_and_battery(clock: &str, battery: Option<status::Battery>) -> String {
+    match battery {
+        Some(battery) => format!("{clock}   {}", battery.words()),
+        None => clock.to_string(),
+    }
+}
 
 /// The start screen's words when there is no game to list. Each fits the
 /// window Omniboy opens with `--windowed`, 40 letters wide.
@@ -1477,6 +1490,10 @@ struct App {
     gamepads: Option<gamepad::Gamepads>,
     /// True when this account signs in to Omniboy instead of a desktop.
     as_desktop: bool,
+    /// The computer's battery as it was at the last look, and the frames
+    /// since then.
+    battery: Option<status::Battery>,
+    battery_looked: u32,
     /// The sound is off for now, by the keyboard's mute key.
     sound_off: bool,
     /// Frames for which the volume is still shown over the game.
@@ -1850,6 +1867,11 @@ impl App {
             self.mend_sound();
         }
         self.volume_shown = self.volume_shown.saturating_sub(1);
+        self.battery_looked += 1;
+        if self.battery_looked >= BATTERY_LOOK {
+            self.battery_looked = 0;
+            self.battery = status::battery();
+        }
         match self.screen {
             Screen::NeedGame => {
                 self.picked_for = match self.picked_for {
@@ -2769,6 +2791,10 @@ impl App {
                 }
             }
             Screen::NeedGame => {
+                // What a taskbar would show, in the corner.
+                let now = time_and_battery(&status::clock(), self.battery);
+                let x = c.width as i32 - (now.len() as i32 + 1) * 8 * scale;
+                c.text(x, line / 2, scale, ui::SHADE, &now);
                 let leave = if self.as_desktop && account::SUPPORTED {
                     "Esc to sign out   Delete for the normal desktop"
                 } else if self.as_desktop {
@@ -2849,8 +2875,8 @@ impl App {
             Screen::Menu { selected, confirm } => {
                 // Tall enough for the fullest menu: a game that can be
                 // taught, has earlier saves, on a system with accounts.
-                let rows = (4 + menu.len() as i32).max(10);
-                let (bw, bh) = (240 * scale, rows * line);
+                let rows = (5 + menu.len() as i32).max(10);
+                let (bw, bh) = (240 * scale, rows * line + line / 2);
                 let (bx, by) = ((c.width as i32 - bw) / 2, mid - bh / 2);
                 c.rect(
                     bx - 2 * scale,
@@ -2893,6 +2919,9 @@ impl App {
                         }
                     }
                 }
+                // What a taskbar would show, along the bottom of the box.
+                let now = time_and_battery(&status::clock(), self.battery);
+                c.text_centred(by + bh - 5 * line / 4, scale, ui::SHADE, &now);
             }
             Screen::Earlier { selected, confirm } => {
                 let (bw, bh) = (240 * scale, 12 * line);
@@ -2984,6 +3013,17 @@ impl App {
             c.rect(0, 0, c.width as i32, 3 * line, ui::INK);
             c.text_centred(line / 2, scale, ui::YELLOW, SAVE_TROUBLE);
             c.text_centred(3 * line / 2, scale, ui::YELLOW, &fit(reason, max - 2));
+        }
+        if let (Some(battery), Screen::Playing) = (self.battery, &self.screen)
+            && battery.is_low()
+        {
+            // The handheld's power light turning red: a small mark in
+            // the corner for as long as the battery is low.
+            let words = battery.words();
+            let wide = (words.len() as i32 + 2) * 8 * scale;
+            let (x, y) = (c.width as i32 - wide, c.height as i32 - 3 * line / 2);
+            c.rect(x, y, wide, 3 * line / 2, ui::INK);
+            c.text(x + 8 * scale, y + line / 4, scale, ui::YELLOW, &words);
         }
         if self.volume_shown > 0 && !matches!(self.screen, Screen::Menu { .. }) {
             // Along the bottom, where neither a lesson nor a warning is.
@@ -3459,6 +3499,8 @@ fn run() -> Result<()> {
         #[cfg(feature = "gamepad")]
         gamepads: gamepad::Gamepads::open(),
         as_desktop,
+        battery: status::battery(),
+        battery_looked: 0,
         sound_off: false,
         volume_shown: 0,
         earlier: Vec::new(),
@@ -4047,8 +4089,8 @@ mod menu_tests {
             "quitting would leave an empty screen"
         );
         // Earlier saves are offered for a game that has some, and the
-        // fullest menu still fits a box of twelve lines, which is as
-        // tall as the list of earlier saves.
+        // fullest menu with the line for the time below it still fits
+        // the smallest window, which is twenty-four lines tall.
         assert!(!normal.contains(&Item::Earlier));
         let fullest = menu_items(false, true, true);
         assert_eq!(
@@ -4060,6 +4102,21 @@ mod menu_tests {
         if let Some(at) = fullest.iter().position(|i| *i == Item::Volume) {
             assert_eq!(fullest[at + 1], Item::Quit);
         }
+    }
+
+    #[test]
+    fn the_menu_tells_the_time_and_the_battery() {
+        // A desktop computer: the time alone.
+        assert_eq!(time_and_battery("2:05 PM", None), "2:05 PM");
+        let battery = |percent, plugged| Some(status::Battery { percent, plugged });
+        assert_eq!(
+            time_and_battery("14:05", battery(62, false)),
+            "14:05   Battery 62%"
+        );
+        // The longest it gets fits the menu's box, 29 letters wide.
+        let longest = time_and_battery("12:00 PM", battery(100, true));
+        assert_eq!(longest, "12:00 PM   Plugged in 100%");
+        assert!(longest.len() <= 29);
     }
 
     #[test]

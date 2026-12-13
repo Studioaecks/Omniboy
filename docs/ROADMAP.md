@@ -110,6 +110,10 @@ Two rules hold for every version:
       Where the game is the way into the computer, the keyboard's volume
       keys turn it, since no desktop is there to answer them (seen on a
       virtual screen; no person has heard it yet).
+- [x] The time of day and the battery in the menu and on the start
+      screen, and a mark over the game while the battery is low: with
+      the game filling the screen, no taskbar shows them (the battery on
+      Windows and Linux; seen with a pretend battery only).
 - [x] Games and folders named in any language and alphabet (tried on the
       Windows build machine with all three packaged cores).
 - [x] `omniboy GAME --frames N` plays a game by itself in the window and
