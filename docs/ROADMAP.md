@@ -92,7 +92,9 @@ Two rules hold for every version:
       and before the game is left.
 - [x] Saves from earlier days: the save as it stood at the first start
       of a day is set aside, for the last ten days it had changed (not
-      yet for games of the 3D handheld).
+      yet for games of the 3D handheld). **Earlier saves** in the menu
+      starts the game again from one of them, and sets aside the save
+      that is left behind.
 - [x] Sound follows the system when it changes where sound goes
       (headphones in or out), which used to leave the game silent on
       Windows (not yet tried with a real change of device).

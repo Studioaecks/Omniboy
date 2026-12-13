@@ -1123,6 +1123,8 @@ enum Item {
     RestoreDesktop,
     /// Show Omniboy where the bedroom PC is in a game it does not know.
     Teach,
+    /// Start the game again from its save of an earlier day.
+    Earlier,
 }
 
 impl Item {
@@ -1136,6 +1138,7 @@ impl Item {
             Item::BecomeDesktop => "Start in the game",
             Item::RestoreDesktop => "Start in the desktop",
             Item::Teach => "Teach the PC",
+            Item::Earlier => "Earlier saves",
         }
     }
 
@@ -1164,12 +1167,23 @@ fn is_way_out(code: KeyCode, ctrl: bool, shift: bool) -> bool {
     ctrl && shift && code == KeyCode::Delete
 }
 
+/// What the player is asked before a game is started again from an
+/// earlier save, under that save's name.
+const GO_BACK: [&str; 2] = ["Start the game again from it?", "The save of now is kept."];
+
+/// Rows of the list of earlier saves that fit in its box.
+const EARLIER_ROWS: usize = 6;
+
 /// The menu for this situation. `as_desktop` is true when Omniboy is what
-/// this account signs in to.
-fn menu_items(as_desktop: bool, teachable: bool) -> Vec<Item> {
+/// this account signs in to, and `earlier` when the game has saves of
+/// earlier days to go back to.
+fn menu_items(as_desktop: bool, teachable: bool, earlier: bool) -> Vec<Item> {
     let mut items = vec![Item::Back, Item::ChangeGame];
     if teachable {
         items.push(Item::Teach);
+    }
+    if earlier {
+        items.push(Item::Earlier);
     }
     items.push(if as_desktop {
         Item::SignOut
@@ -1209,6 +1223,12 @@ enum Screen {
     /// computer and the game's own item storage.
     Choosing {
         selected: usize,
+    },
+    /// The list of the game's earlier saves, out of the menu. `confirm`
+    /// asks whether to start the game again from the picked one.
+    Earlier {
+        selected: usize,
+        confirm: bool,
     },
     /// The player picked the real computer: fading out.
     Leaving {
@@ -1257,6 +1277,9 @@ struct App {
     /// What is known, and was said, about a save of the running game
     /// that cannot be written.
     unsaved: Unsaved,
+    /// The saves of earlier days the running game can be started from
+    /// again, as found when it was started.
+    earlier: Vec<earlier::Kept>,
     /// The player is showing Omniboy where the PC is.
     lesson: Option<Lesson>,
     /// What was known about this game's PC before the lesson, put back if
@@ -1328,6 +1351,7 @@ impl App {
             return;
         }
         self.session = None;
+        self.earlier.clear();
         self.unsaved = Unsaved::default();
         // Made only for a core that draws with the graphics card.
         let mut lend = || match gl::Lent::new(el) {
@@ -1355,6 +1379,13 @@ impl App {
                 self.config.recent.insert(0, game.to_path_buf());
                 self.config.recent.truncate(RECENT_GAMES);
                 self.places.save_config(&self.config);
+                // The 3D handheld's core keeps its saves elsewhere, and
+                // none of earlier days are kept of them.
+                self.earlier = match session.info.platform {
+                    Platform::DualScreen3D => Vec::new(),
+                    Platform::DualScreen => earlier::kept(&session.save_path, true),
+                    _ => earlier::kept(&session.save_path, false),
+                };
                 self.session = Some(session);
                 self.screen = Screen::Playing;
                 self.note = None;
@@ -1541,10 +1572,7 @@ impl App {
         };
         self.note = Some(words);
         self.silence();
-        let selected = menu_items(self.as_desktop, self.teachable())
-            .iter()
-            .position(|item| *item == by)
-            .unwrap_or(0);
+        let selected = self.menu().iter().position(|item| *item == by).unwrap_or(0);
         self.screen = Screen::Menu {
             selected,
             confirm: None,
@@ -1603,7 +1631,11 @@ impl App {
             self.mend_sound();
         }
         match self.screen {
-            Screen::NeedGame | Screen::Menu { .. } | Screen::Choosing { .. } | Screen::Twice => {}
+            Screen::NeedGame
+            | Screen::Menu { .. }
+            | Screen::Choosing { .. }
+            | Screen::Earlier { .. }
+            | Screen::Twice => {}
             Screen::Playing => {
                 let injected = self.session.as_mut().and_then(|s| s.typist_step());
                 let dual = self.session.as_ref().is_some_and(|s| {
@@ -1766,7 +1798,10 @@ impl App {
             Screen::Twice if fresh & (1 << pad::A | 1 << pad::B | 1 << pad::START) != 0 => {
                 self.key(KeyCode::Escape, true, None, el)
             }
-            Screen::NeedGame | Screen::Menu { .. } | Screen::Choosing { .. } => {
+            Screen::NeedGame
+            | Screen::Menu { .. }
+            | Screen::Choosing { .. }
+            | Screen::Earlier { .. } => {
                 let keys = [
                     (pad::UP, KeyCode::ArrowUp),
                     (pad::DOWN, KeyCode::ArrowDown),
@@ -1853,6 +1888,14 @@ impl App {
                 }
                 None
             }
+            Item::Earlier => {
+                self.note = None;
+                self.screen = Screen::Earlier {
+                    selected: 0,
+                    confirm: false,
+                };
+                return;
+            }
         };
         self.screen = match item {
             Item::Back | Item::Teach => Screen::Playing,
@@ -1861,6 +1904,62 @@ impl App {
                 confirm: None,
             },
         };
+    }
+
+    /// The menu as it is for the running game.
+    fn menu(&self) -> Vec<Item> {
+        menu_items(self.as_desktop, self.teachable(), !self.earlier.is_empty())
+    }
+
+    /// Starts the running game again from one of its earlier saves. The
+    /// save as it is now is written first and set aside, so the player
+    /// can come back to it the same way.
+    fn go_back(&mut self, which: usize, el: &ActiveEventLoop) {
+        let (Some(kept), Some(s), Some(game)) = (
+            self.earlier.get(which).cloned(),
+            self.session.as_ref(),
+            self.config.game.clone(),
+        ) else {
+            return;
+        };
+        let dual = s.info.platform == Platform::DualScreen;
+        let save_path = s.save_path.clone();
+        let menu = Screen::Menu {
+            selected: 0,
+            confirm: None,
+        };
+        if !self.save() {
+            self.note = Some(format!(
+                "Not gone back: the save as it is now cannot be written ({}).",
+                self.unsaved
+                    .reason
+                    .as_deref()
+                    .unwrap_or("the save was not written")
+            ));
+            self.screen = menu;
+            return;
+        }
+        // Left in good order. Its core closes here, and the dual-screen
+        // core writes its own save on the way out.
+        started_well(&self.places.data);
+        self.lesson = None;
+        self.session = None;
+        self.silence();
+        let went = earlier::go_back(&save_path, dual, &kept.file);
+        match &went {
+            Ok(()) => report!("went back to the save kept as {}", kept.file.display()),
+            Err(e) => report!("could not go back to {}: {e}", kept.file.display()),
+        }
+        // The press that chose the save is not for the game.
+        self.muted = self.keys | self.key_cross | self.pad_keys;
+        self.load_game(&game, el);
+        if let (Err(e), true) = (went, self.session.is_some()) {
+            self.note = Some(format!(
+                "Could not go back to that save ({e}). The game goes on from the save it had."
+            ));
+            self.screen = menu;
+            self.silence();
+        }
     }
 
     /// Gives the screen to the real computer.
@@ -2022,7 +2121,10 @@ impl App {
     fn close(&mut self, el: &ActiveEventLoop) {
         let playing = matches!(
             self.screen,
-            Screen::Playing | Screen::Menu { .. } | Screen::Choosing { .. }
+            Screen::Playing
+                | Screen::Menu { .. }
+                | Screen::Choosing { .. }
+                | Screen::Earlier { .. }
         );
         if !playing || self.may_leave(Item::Quit) {
             self.quit(el);
@@ -2259,8 +2361,43 @@ impl App {
                     self.screen = Screen::Playing;
                 }
             }
+            Screen::Earlier { selected, confirm } => {
+                let accept = matches!(code, KeyCode::Enter | KeyCode::NumpadEnter);
+                let back = matches!(code, KeyCode::Backspace | KeyCode::Escape);
+                let count = self.earlier.len();
+                let at = |selected| Screen::Earlier {
+                    selected,
+                    confirm: false,
+                };
+                if confirm {
+                    if accept {
+                        self.go_back(selected, el);
+                    } else if back {
+                        self.screen = at(selected);
+                    }
+                } else if back || count == 0 {
+                    let selected = self
+                        .menu()
+                        .iter()
+                        .position(|item| *item == Item::Earlier)
+                        .unwrap_or(0);
+                    self.screen = Screen::Menu {
+                        selected,
+                        confirm: None,
+                    };
+                } else if matches!(code, KeyCode::ArrowUp | KeyCode::KeyW) {
+                    self.screen = at((selected + count - 1) % count);
+                } else if matches!(code, KeyCode::ArrowDown | KeyCode::KeyS) {
+                    self.screen = at((selected + 1) % count);
+                } else if accept {
+                    self.screen = Screen::Earlier {
+                        selected: selected.min(count - 1),
+                        confirm: true,
+                    };
+                }
+            }
             Screen::Menu { selected, confirm } => {
-                let items = menu_items(self.as_desktop, self.teachable());
+                let items = self.menu();
                 let accept = matches!(code, KeyCode::Enter | KeyCode::NumpadEnter);
                 let back = matches!(code, KeyCode::Backspace | KeyCode::Escape);
                 if let Some(item) = confirm {
@@ -2303,7 +2440,7 @@ impl App {
     }
 
     fn draw(&mut self) -> Result<()> {
-        let teachable = self.teachable();
+        let menu = self.menu();
         let picture_fit = self.fit();
         let banner = self
             .gfx
@@ -2331,7 +2468,7 @@ impl App {
             Screen::Leaving { frame } => 256 - 256 * frame.min(FADE_FRAMES) / FADE_FRAMES,
             Screen::Returning { frame } => 256 * frame.min(FADE_FRAMES) / FADE_FRAMES,
             Screen::Away { .. } => 0,
-            Screen::Menu { .. } | Screen::Choosing { .. } => 80,
+            Screen::Menu { .. } | Screen::Choosing { .. } | Screen::Earlier { .. } => 80,
             _ => 256,
         };
         match &self.session {
@@ -2426,7 +2563,10 @@ impl App {
                 }
             }
             Screen::Menu { selected, confirm } => {
-                let (bw, bh) = (240 * scale, 10 * line);
+                // Tall enough for the fullest menu: a game that can be
+                // taught, has earlier saves, on a system with accounts.
+                let rows = (4 + menu.len() as i32).max(10);
+                let (bw, bh) = (240 * scale, rows * line);
                 let (bx, by) = ((c.width as i32 - bw) / 2, mid - bh / 2);
                 c.rect(
                     bx - 2 * scale,
@@ -2451,13 +2591,65 @@ impl App {
                         "Enter  yes     Backspace  no",
                     );
                 } else {
-                    for (i, item) in menu_items(self.as_desktop, teachable).iter().enumerate() {
+                    for (i, item) in menu.iter().enumerate() {
                         let y = by + (4 + i as i32) * line;
                         let colour = if i == selected { ui::YELLOW } else { ui::CREAM };
                         if i == selected {
                             c.text(bx + 4 * line / 2, y, scale, colour, ">");
                         }
                         c.text(bx + 4 * line, y, scale, colour, item.label());
+                    }
+                }
+            }
+            Screen::Earlier { selected, confirm } => {
+                let (bw, bh) = (240 * scale, 12 * line);
+                let (bx, by) = ((c.width as i32 - bw) / 2, mid - bh / 2);
+                c.rect(
+                    bx - 2 * scale,
+                    by - 2 * scale,
+                    bw + 4 * scale,
+                    bh + 4 * scale,
+                    ui::YELLOW,
+                );
+                c.rect(bx, by, bw, bh, ui::INK);
+                c.text_centred(by + line / 2, scale * 2, ui::YELLOW, "OMNIBOY");
+                c.text_centred(by + 5 * line / 2, scale, ui::SHADE, "Earlier saves");
+                let today = earlier::today();
+                let count = self.earlier.len();
+                if let (true, Some(kept)) = (confirm, self.earlier.get(selected)) {
+                    let name = earlier::words(kept, today);
+                    c.text_centred(by + 4 * line, scale, ui::YELLOW, &name);
+                    for (i, text) in GO_BACK.iter().enumerate() {
+                        c.text_centred(by + (6 + i as i32) * line, scale, ui::CREAM, text);
+                    }
+                    c.text_centred(
+                        by + 10 * line,
+                        scale,
+                        ui::YELLOW,
+                        "Enter  yes     Backspace  no",
+                    );
+                } else {
+                    // Keep the picked save in view.
+                    let rows = EARLIER_ROWS.min(count);
+                    let first = selected.saturating_sub(rows.saturating_sub(1));
+                    for (row, kept) in self.earlier.iter().skip(first).take(rows).enumerate() {
+                        let y = by + (4 + row as i32) * line;
+                        let picked = first + row == selected;
+                        let colour = if picked { ui::YELLOW } else { ui::CREAM };
+                        if picked {
+                            c.text(bx + 4 * line / 2, y, scale, colour, ">");
+                        }
+                        c.text(
+                            bx + 4 * line,
+                            y,
+                            scale,
+                            colour,
+                            &earlier::words(kept, today),
+                        );
+                    }
+                    if count > rows {
+                        let text = format!("{} of {count}", selected + 1);
+                        c.text_centred(by + 21 * line / 2, scale, ui::SHADE, &text);
                     }
                 }
             }
@@ -2701,7 +2893,10 @@ impl ApplicationHandler for App {
                 let pressed = state == ElementState::Pressed;
                 if matches!(
                     self.screen,
-                    Screen::NeedGame | Screen::Menu { .. } | Screen::Choosing { .. }
+                    Screen::NeedGame
+                        | Screen::Menu { .. }
+                        | Screen::Choosing { .. }
+                        | Screen::Earlier { .. }
                 ) {
                     // In the Omniboy menu a click is Enter or Backspace.
                     let code = match button {
@@ -2900,6 +3095,7 @@ fn run() -> Result<()> {
         #[cfg(feature = "gamepad")]
         gamepads: gamepad::Gamepads::open(),
         as_desktop,
+        earlier: Vec::new(),
         lesson: None,
         set_aside: None,
         ctrl: false,
@@ -3332,12 +3528,12 @@ mod menu_tests {
 
     #[test]
     fn menu_fits_the_situation() {
-        let normal = menu_items(false, false);
+        let normal = menu_items(false, false, false);
         assert_eq!(
             &normal[..4],
             [Item::Back, Item::ChangeGame, Item::Quit, Item::PowerOff]
         );
-        let desktop = menu_items(true, false);
+        let desktop = menu_items(true, false, false);
         assert_eq!(
             &desktop[..4],
             [Item::Back, Item::ChangeGame, Item::SignOut, Item::PowerOff]
@@ -3348,6 +3544,15 @@ mod menu_tests {
             !desktop.contains(&Item::Quit),
             "quitting would leave an empty screen"
         );
+        // Earlier saves are offered for a game that has some, and the
+        // fullest menu still fits its box of ten lines.
+        assert!(!normal.contains(&Item::Earlier));
+        let fullest = menu_items(false, true, true);
+        assert_eq!(
+            &fullest[..4],
+            [Item::Back, Item::ChangeGame, Item::Teach, Item::Earlier]
+        );
+        assert!(fullest.len() <= 7, "{fullest:?}");
     }
 
     #[test]
@@ -3360,10 +3565,32 @@ mod menu_tests {
             Item::PowerOff,
             Item::BecomeDesktop,
             Item::RestoreDesktop,
+            Item::Teach,
+            Item::Earlier,
         ] {
             assert!(item.label().len() <= 22, "{}", item.label());
             for line in item.question().into_iter().flatten() {
                 assert!(line.len() <= 29, "{line}");
+            }
+        }
+        for line in GO_BACK {
+            assert!(line.len() <= 29, "{line}");
+        }
+        // The longest name an earlier save can have on the screen.
+        let longest = earlier::Kept {
+            day: Some((2026, 9, 30)),
+            file: PathBuf::new(),
+        };
+        for kept in [
+            longest.clone(),
+            earlier::Kept {
+                day: None,
+                ..longest.clone()
+            },
+        ] {
+            for today in [(2026, 9, 30), (2026, 10, 1)] {
+                let words = earlier::words(&kept, today);
+                assert!(words.len() <= 22, "{words}");
             }
         }
     }
