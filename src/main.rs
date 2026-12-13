@@ -756,7 +756,7 @@ impl Places {
             // only in the system's memory can come back empty.
             to_the_drive(&new)?;
             drop(new);
-            std::fs::rename(&beside, &file)
+            patiently(|| std::fs::rename(&beside, &file))
         })();
         if whole.is_err() {
             // The old way, where a file cannot be put in another's place.
@@ -899,9 +899,9 @@ fn write_whole(path: &Path, save: &[u8]) -> std::io::Result<()> {
     to_the_drive(&file)?;
     drop(file);
     if path.exists() {
-        std::fs::copy(path, path.with_extension("sav.bak"))?;
+        patiently(|| std::fs::copy(path, path.with_extension("sav.bak")))?;
     }
-    std::fs::rename(&tmp, path)?;
+    patiently(|| std::fs::rename(&tmp, path))?;
     // The new name has to reach the drive as well. Should it not, the
     // drive holds the old save, whole.
     #[cfg(unix)]
@@ -912,6 +912,33 @@ fn write_whole(path: &Path, save: &[u8]) -> std::io::Result<()> {
         let _ = to_the_drive(&named);
     }
     Ok(())
+}
+
+/// Does `step`, and where Windows says that another program holds the
+/// file, again a few times over the next half second. Programs that look
+/// at every new file (virus scanners, the ones that copy a folder to
+/// another computer) hold one for a moment just after it was written,
+/// and a save must not be called unwritten for that.
+fn patiently<T>(step: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    // Access denied, sharing violation, lock violation.
+    again_while(step, |e| {
+        cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33))
+    })
+}
+
+/// Does `step` again, with growing pauses, for as long as it fails in a
+/// way that `passes`; the sixth answer stands.
+fn again_while<T>(
+    mut step: impl FnMut() -> std::io::Result<T>,
+    passes: impl Fn(&std::io::Error) -> bool,
+) -> std::io::Result<T> {
+    for pause in [20, 40, 80, 160, 320] {
+        match step() {
+            Err(e) if passes(&e) => std::thread::sleep(Duration::from_millis(pause)),
+            done => return done,
+        }
+    }
+    step()
 }
 
 /// Has the system send what was written to `file` to the drive now. A
@@ -4310,6 +4337,60 @@ mod tests {
         assert!(went.is_err());
         assert_eq!(std::fs::read(&save).unwrap(), [6; 8192]);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_file_held_by_another_program_for_a_moment_is_tried_again() {
+        use std::io::{Error, ErrorKind};
+        let held = |e: &Error| e.kind() == ErrorKind::PermissionDenied;
+        // Let go of after three tries: the fourth goes through.
+        let mut tries = 0;
+        let went = again_while(
+            || {
+                tries += 1;
+                if tries <= 3 {
+                    Err(Error::from(ErrorKind::PermissionDenied))
+                } else {
+                    Ok(tries)
+                }
+            },
+            held,
+        );
+        assert_eq!(went.unwrap(), 4);
+        // Never let go of: six tries in a little over half a second, and
+        // the last answer stands.
+        let mut tries = 0;
+        let begun = Instant::now();
+        let went: std::io::Result<()> = again_while(
+            || {
+                tries += 1;
+                Err(Error::from(ErrorKind::PermissionDenied))
+            },
+            held,
+        );
+        assert_eq!(went.unwrap_err().kind(), ErrorKind::PermissionDenied);
+        assert_eq!(tries, 6);
+        assert!(begun.elapsed() >= Duration::from_millis(600));
+        // Any other failure is the answer at once.
+        let mut tries = 0;
+        let went: std::io::Result<()> = again_while(
+            || {
+                tries += 1;
+                Err(Error::from(ErrorKind::StorageFull))
+            },
+            held,
+        );
+        assert_eq!(went.unwrap_err().kind(), ErrorKind::StorageFull);
+        assert_eq!(tries, 1);
+        // Only Windows says "held by another program" in a way worth
+        // waiting for; elsewhere the first answer stands.
+        let mut tries = 0;
+        let went: std::io::Result<()> = patiently(|| {
+            tries += 1;
+            Err(Error::from_raw_os_error(32))
+        });
+        assert!(went.is_err());
+        assert_eq!(tries, if cfg!(windows) { 6 } else { 1 });
     }
 
     #[test]
