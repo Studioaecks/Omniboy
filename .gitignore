@@ -13,3 +13,6 @@ omniboy-data/
 *.sav
 *.srm
 *.state
+
+# What Python leaves behind when the packaging scripts are tried.
+__pycache__/

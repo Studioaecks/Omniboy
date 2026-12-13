@@ -22,7 +22,7 @@ Two rules hold for every version:
 - [x] First run on Windows: the bedroom PC loop works.
 - [x] Keyboard layout that leaves the letters free, WASD, mouse control.
 - [x] Type names on the real keyboard.
-- [x] Controller support (not yet tried with a real controller).
+- [x] Controller support.
 - [x] Red and Blue profiles.
 - [x] Windows: one account can sign in to the game in place of a desktop,
       with a way back.
@@ -31,30 +31,102 @@ Two rules hold for every version:
 
 ## v1.0: the game is the way in
 
-- [x] Gold, Silver and Crystal profiles (not yet run with a real game).
-- [x] Type names on the real keyboard in Gold, Silver and Crystal (not yet
-      run with a real game).
+- [x] Gold, Silver and Crystal profiles.
+- [x] Type names on the real keyboard in Gold, Silver and Crystal.
 - [x] Release workflow: a version tag publishes packages for three systems.
 - [x] The clock of Gold, Silver and Crystal keeps running between sessions.
 - [x] A game list on the start screen, fed by a `games` folder, and
       "Change game" in the menu. Nothing has to be dragged in, which matters
       when the game is the desktop.
 - [x] `--restore-desktop` to undo "Start in the game" from outside.
-- [x] Ruby, Sapphire, Emerald, FireRed and LeafGreen profiles (not yet run
-      with a real game).
+- [x] Ruby, Sapphire, Emerald, FireRed and LeafGreen profiles (FireRed run
+      with a real game, the others not yet).
 - Typing names in the Advance games: set aside. The games' own letter grid
   works well with the keys, so this waits until someone asks for it.
 - [x] "Teach the PC": the player shows Omniboy the bedroom PC in a game,
-      language or revision it has no profile for, and Omniboy learns it (not
-      yet tried with a real game).
+      language or revision it has no profile for, and Omniboy learns it.
+- [x] Teach the PC also learns what the screen looks like while the PC is
+      on, so a game whose memory cannot be seen, or moves about, is still
+      recognised (tried with test programs on three cores, not with a real
+      game).
 - Built-in profiles for other languages of every supported game. These
   need a real dump of each to check against.
 - [x] Windows: a guided setup that creates a dedicated Omniboy account whose
       "desktop" is the game, with a way out on Ctrl+Shift+Delete and a
-      one-step removal (the scripts run in CI; not yet tried by a person).
+      one-step removal.
 - [x] Linux: Omniboy as its own login session, with an installer and
       uninstaller of one file (not yet tried behind a real login screen).
-- Reading a cartridge directly through a USB cartridge reader.
+- [x] Reading a cartridge directly through a USB cartridge reader: the R
+      key on the start screen, or `omniboy --read-cartridge`, copies the
+      Game Boy or Game Boy Color cartridge in an Epilogue GB Operator, and
+      its save, into the games folder. Read-only (tried against a pretend
+      reader only, not yet with a real one). Omniboy finds the reader
+      by itself on Windows, Linux and macOS, and a log says where it
+      looked.
+- Reading Game Boy Advance cartridges through the reader.
+- [x] Games that live elsewhere: a folder dropped on the window, or named
+      with `--games`, is listed on the start screen with the folders right
+      inside it, and its games stay where they are.
+- [x] A library of thousands of games: the list is there at once (six
+      thousand games took a second to list and take a fiftieth of that),
+      each zip is opened only once, and the list is paged through and
+      skipped through by first letter. The picked game's name runs
+      through the list when it is too long for it.
+- [x] A game kept in a zip plays straight out of it: Game Boy, Color,
+      Advance and dual-screen games, one game to a zip. The zip is only
+      read.
+- [x] One Omniboy at a time plays from a folder, so that a second one
+      started by mistake cannot write over the first one's save.
+- [x] Release packages that carry what a public release must: the licence
+      texts of the emulator cores and where their source code is, the exact
+      version of each core, and the licences of the Rust packages Omniboy
+      is built from.
+- [x] `omniboy --try`: start a game or a folder of games with nobody at
+      the controls and report whether each one started, how fast it ran
+      and whether picture and sound came out.
+- [x] Omniboy says what stopped it: started from inside its zip, a folder
+      it may not write in, a fault of its own. On Windows that is a box
+      where it used to do nothing (the tests on Windows read it off the
+      screen).
+- [x] An emulator core that falls over in the middle of a game is named
+      before the system ends Omniboy, with the game it was playing. A
+      trial of a folder of games goes on with the next game, and a core
+      that hangs is given up after two minutes. A game that ended Omniboy
+      is not started by itself the next time: the game list is shown.
+- [x] A save that cannot be written is told to the player, above the game
+      and before the game is left.
+- [x] A game that has saved is on the drive within about a second, where
+      it could take ten: sent all the way to the drive before it takes
+      the old save's place, by a thread of its own, so the game does not
+      wait for a slow drive. Asked to end by the system (sign-out, shutdown),
+      Omniboy saves and leaves in good order: on Linux and macOS, and on
+      Windows, where the system asks through the window (tried by saying
+      to the window what the system says, not with a real shutdown). On
+      a Mac, Quit in the menu bar (Cmd+Q) ends the program without asking
+      its window; the game is saved there too (not tried on a Mac).
+- [x] Saves from earlier days: the save as it stood at the first start
+      of a day is set aside, for the last ten days it had changed (not
+      yet for games of the 3D handheld). **Earlier saves** in the menu
+      starts the game again from one of them, and sets aside the save
+      that is left behind.
+- [x] Sound follows the system when it changes where sound goes
+      (headphones in or out), which used to leave the game silent on
+      Windows (not yet tried with a real change of device).
+- [x] A volume of Omniboy's own in the menu, kept between sessions.
+      Where the game is the way into the computer, the keyboard's volume
+      keys turn it, since no desktop is there to answer them (seen on a
+      virtual screen; no person has heard it yet).
+- [x] The time of day and the battery in the menu and on the start
+      screen, and a mark over the game while the battery is low: with
+      the game filling the screen, no taskbar shows them (the battery on
+      Windows and Linux; seen with a pretend battery only).
+- [x] Games and folders named in any language and alphabet (tried on the
+      Windows build machine with all three packaged cores).
+- [x] `omniboy GAME --frames N` plays a game by itself in the window and
+      closes: the build machines use it to run the whole program on
+      Windows and macOS. With `--keys` it presses keys meanwhile, so the
+      menu, the earlier saves and the game list are gone through on a
+      real screen at every change.
 - The first public release, for Windows, Linux and macOS. Nothing is
   published before v1.0.
 
@@ -64,19 +136,37 @@ Two rules hold for every version:
   a streaming or web app.
 - [x] A second core for dual-screen handhelds: `.nds` games run with both
       screens, the mouse as the pen, and Teach the PC (brought forward at
-      Alex's request; not yet tried with a real game).
+      Alex's request; not yet tried with a real game). Its 3D pictures
+      are drawn on up to four processor cores (a test program with a
+      hundred screen-filling shapes a picture ran at 0.42 times full speed
+      on one core and 1.27 times on four). The two screens can be put
+      side by side from the menu, which makes each larger on a wide
+      screen.
 - [x] Cores that draw with the graphics card: Omniboy lends them an
       OpenGL context and reads the picture back (tried with the dual-screen
-      core's OpenGL mode, `OMNIBOY_DS_OPENGL=1`).
+      core's OpenGL mode, `OMNIBOY_DS_OPENGL=1`). Every build runs the
+      lending with the 3D handheld's core on Linux and on Windows, with a
+      driver that draws with the processor; no real graphics card has
+      been tried yet.
 - [x] Games for the 3D handheld that followed, on top of that, with the
       Azahar core: they start, with both screens, the pen and the Circle
       Pad (tried with a test program only). Only decrypted dumps of the
       player's own cartridges; no console keys.
-- The bedroom PC in those games: the core publishes the game's memory
-  once, before the game has any, so Omniboy cannot watch it yet. Needs a
-  small change to the core, offered to its authors.
-- A picture that fills small screens: the 400 x 480 picture of the 3D
-  handheld only doubles on screens at least 960 pixels tall.
+- [x] The bedroom PC in those games, through Teach the PC. Their core does
+      not show Omniboy the game's memory, so the PC is learned from the
+      picture (tried with a test program only).
+- [x] A picture that fills small screens: games drawn in 3D are fitted to
+      the whole window and smoothed. Pixel-art games keep whole-number
+      sizes.
+- [x] Games of the 3D handheld are drawn finer on large screens: as many
+      whole times the handheld's own size as fit, up to four, or as
+      `OMNIBOY_3DS_SCALE` says (tried with a test program on a software
+      graphics driver only).
+- [x] The 3D handheld's Circle Pad and direction buttons each have their
+      own controls: a controller's left stick is the Circle Pad, pushed as
+      far as the player pushes it, and its D-pad is the direction buttons;
+      on the keyboard the arrows and W A S D are the Circle Pad and I J K L
+      the direction buttons (not tried with a real controller or game).
 
 ## v3.0: Omniboy on a drive
 

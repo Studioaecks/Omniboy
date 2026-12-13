@@ -22,6 +22,15 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
     steps:
       - uses: actions/checkout@v4
+
+      # A release says its version in two places: the tag, and the program
+      # itself, which takes it from Cargo.toml. They must agree, or the
+      # release would hold a program that gives another version.
+      - name: A release tag must name the version in Cargo.toml
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: packaging/check-tag.sh "$GITHUB_REF_NAME"
+
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
 
@@ -63,70 +72,69 @@ jobs:
             cp packaging/linux/*.sh package/linux/
           fi
 
-      # Release packages carry the mGBA core (MPL-2.0) from the libretro
-      # project's build server. If the download fails the package is still
-      # produced, and the README explains where the core goes.
-      - name: Add the mGBA core
+      # Release packages carry the emulator cores from the libretro
+      # project's build server: mGBA (MPL-2.0) for Game Boy, Color and
+      # Advance games, DeSmuME (GPL-2.0-or-later) for dual-screen games and
+      # Azahar (GPL-2.0-or-later) for games of the 3D handheld. A core that
+      # cannot be fetched is left out and the build goes on, so the tests
+      # still say what they can. The check of the zips further down then
+      # fails, because a release needs all of them.
+      - name: Add the emulator cores
         shell: bash
         continue-on-error: true
         run: |
           case "${{ runner.os }}" in
-            Windows) url=windows/x86_64/latest/mgba_libretro.dll.zip ;;
-            Linux)   url=linux/x86_64/latest/mgba_libretro.so.zip ;;
-            macOS)   url=apple/osx/arm64/latest/mgba_libretro.dylib.zip ;;
+            Windows) where=windows/x86_64 ext=dll ;;
+            Linux)   where=linux/x86_64 ext=so ;;
+            macOS)   where=apple/osx/arm64 ext=dylib ;;
           esac
-          curl -fsSL "https://buildbot.libretro.com/nightly/$url" -o core.zip
-          unzip -o core.zip -d package/cores
+          # Not every build machine has the same tools for zip files.
+          unpack() {
+            if command -v unzip >/dev/null; then unzip -o -q "$1" -d "$2"
+            elif command -v 7z >/dev/null; then 7z x -y "-o$2" "$1" >/dev/null
+            else python -m zipfile -e "$1" "$2"
+            fi
+          }
+          missing=0
+          for core in mgba desmume azahar; do
+            file="${core}_libretro.$ext"
+            if curl -fsSL --retry 3 "https://buildbot.libretro.com/nightly/$where/latest/$file.zip" -o "$core.zip" \
+              && unpack "$core.zip" package/cores && test -f "package/cores/$file"; then
+              echo "added $file"
+            else
+              echo "::warning::could not add $file to the package"
+              missing=1
+            fi
+          done
+          exit $missing
 
-      # The DeSmuME core (GPL-2.0-or-later) runs the dual-screen games.
-      - name: Add the DeSmuME core
-        shell: bash
-        continue-on-error: true
-        run: |
-          case "${{ runner.os }}" in
-            Windows) url=windows/x86_64/latest/desmume_libretro.dll.zip ;;
-            Linux)   url=linux/x86_64/latest/desmume_libretro.so.zip ;;
-            macOS)   url=apple/osx/arm64/latest/desmume_libretro.dylib.zip ;;
-          esac
-          curl -fsSL "https://buildbot.libretro.com/nightly/$url" -o ds-core.zip
-          unzip -o ds-core.zip -d package/cores
-
-      # The Azahar core (GPL-2.0-or-later) runs the games of the 3D
-      # dual-screen handheld.
-      - name: Add the Azahar core
-        shell: bash
-        continue-on-error: true
-        run: |
-          case "${{ runner.os }}" in
-            Windows) url=windows/x86_64/latest/azahar_libretro.dll.zip ;;
-            Linux)   url=linux/x86_64/latest/azahar_libretro.so.zip ;;
-            macOS)   url=apple/osx/arm64/latest/azahar_libretro.dylib.zip ;;
-          esac
-          curl -fsSL "https://buildbot.libretro.com/nightly/$url" -o 3ds-core.zip
-          unzip -o 3ds-core.zip -d package/cores
-
+      # What is in the cores folder, under which licences, and exactly which
+      # versions: the cores say that themselves when Omniboy asks them.
       - name: Note where the cores come from
         shell: bash
         run: |
-          cat > package/cores/ABOUT-THE-CORE.txt <<'EOF'
-          The files in this folder are emulator cores built by the libretro
-          project. Each is a separate work from Omniboy with its own licence.
+          cp packaging/ABOUT-THE-CORES.txt package/cores/ABOUT-THE-CORE.txt
+          cp packaging/licences/GPL-2.0.txt packaging/licences/MPL-2.0.txt package/cores/
+          {
+            echo
+            echo "The cores in this package:"
+            ./package/omniboy${{ runner.os == 'Windows' && '.exe' || '' }} --cores | sed 's/^/  /'
+          } >> package/cores/ABOUT-THE-CORE.txt
+          cat package/cores/ABOUT-THE-CORE.txt
+          test ! -e package/omniboy-data || { echo "asking for the cores left files behind"; exit 1; }
 
-          mgba_libretro: the mGBA core, Mozilla Public License 2.0.
-            Source code: https://github.com/mgba-emu/mgba
-            Licence:     https://www.mozilla.org/MPL/2.0/
+      # The licences of the Rust packages built into the program.
+      - name: List the licences of what Omniboy is built from
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then python=python; else python=python3; fi
+          "$python" packaging/third-party-licences.py package/THIRD-PARTY-LICENCES.txt
 
-          desmume_libretro: the DeSmuME core, GNU General Public License,
-          version 2 or later.
-            Source code: https://github.com/libretro/desmume
-            Licence:     https://www.gnu.org/licenses/old-licenses/gpl-2.0.html
-
-          azahar_libretro: the Azahar core, GNU General Public License,
-          version 2 or later. Present only where the libretro project
-          builds it.
-            Source code: https://github.com/azahar-emu/azahar
-            Licence:     https://www.gnu.org/licenses/old-licenses/gpl-2.0.html
-          EOF
+      - name: Add a games folder that says what it is for
+        shell: bash
+        run: |
+          mkdir -p package/games
+          cp packaging/games-folder.txt "package/games/PUT YOUR GAMES HERE.txt"
 
       # The cores that go into the package are loaded for real, on every
       # system, with the small programs the tests make themselves.
@@ -147,6 +155,66 @@ jobs:
           echo "Game Boy core: ${OMNIBOY_TEST_CORE:-none}"
           echo "Dual-screen core: ${OMNIBOY_TEST_DS_CORE:-none}"
           cargo test --test core_loop
+
+      # The core for the 3D handheld draws with the graphics card, and the
+      # build machines have none it can use: Windows offers them OpenGL 1.1,
+      # Linux no screen at all. So that the lending of a graphics card is
+      # run for real, each gets a stand-in that draws OpenGL 4.5 with the
+      # processor, for this one test. None of it goes into the package.
+      #
+      # On Linux that is Mesa as Ubuntu ships it, on a virtual screen.
+      - name: Set up a stand-in graphics driver (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y xvfb libgl1-mesa-dri libglx-mesa0 libegl1 \
+            libx11-6 libx11-xcb1 libxcursor1 libxi6 libxrandr2 libxkbcommon0 libxkbcommon-x11-0
+
+      # On Windows it is the same Mesa as the mesa-dist-win project builds
+      # it: one release, named here and held against its checksum. Nothing
+      # is installed. The test puts the driver's two files beside a copy of
+      # the program, which is how Windows gives a driver to one program
+      # alone.
+      - name: Fetch a stand-in graphics driver (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          MESA_VERSION: "26.2.4"
+          MESA_SHA256: 351fc8c8b695878ffb3eaa044b3ead08672a48b1a045e3c3e3975811df0f6695
+        run: |
+          cd "$RUNNER_TEMP"
+          file="mesa3d-$MESA_VERSION-release-msvc.7z"
+          curl -fsSL --retry 3 -o "$file" \
+            "https://github.com/pal1000/mesa-dist-win/releases/download/$MESA_VERSION/$file"
+          echo "$MESA_SHA256 *$file" | sha256sum --check -
+          7z x -y -omesa "$file" >/dev/null
+          ls mesa mesa/x64
+          mkdir stand-in
+          cp mesa/x64/opengl32.dll mesa/x64/libgallium_wgl.dll stand-in/
+
+      # The test is skipped where it is not asked for, and a skipped test
+      # passes. So the step also looks for the line the trial prints when
+      # the core has drawn with the lent graphics card.
+      - name: Draw in 3D with the stand-in graphics driver
+        if: runner.os != 'macOS'
+        shell: bash
+        env:
+          GALLIUM_DRIVER: llvmpipe
+          LIBGL_ALWAYS_SOFTWARE: "1"
+        run: |
+          here="$(pwd -W 2>/dev/null || pwd)"
+          core="$(ls package/cores/azahar_libretro.* | head -n 1)"
+          export OMNIBOY_TEST_3DS_CORE="$here/$core"
+          test=the_3d_core_draws_with_a_lent_graphics_card
+          if [ "$RUNNER_OS" = Windows ]; then
+            export OMNIBOY_TEST_GL="$(cd "$RUNNER_TEMP/stand-in" && pwd -W)"
+            cargo test --test core_loop "$test" -- --nocapture 2>&1 | tee drawn.txt
+          else
+            export OMNIBOY_TEST_GL=1
+            xvfb-run -a -s "-screen 0 1920x1080x24" \
+              cargo test --test core_loop "$test" -- --nocapture 2>&1 | tee drawn.txt
+          fi
+          grep -q "drawing:  with the graphics card" drawn.txt \
+            || { echo "the 3D drawing test did not run"; exit 1; }
 
       # The guided account setup is run for real here: the runner is an
       # administrator, so the scripts can add and remove a test account.
@@ -223,20 +291,36 @@ jobs:
             has "$zip" LICENSE-MIT
             has "$zip" LICENSE-APACHE
             has "$zip" cores/ABOUT-THE-CORE.txt
+            has "$zip" cores/GPL-2.0.txt
+            has "$zip" cores/MPL-2.0.txt
+            has "$zip" THIRD-PARTY-LICENCES.txt
+            has "$zip" "games/PUT YOUR GAMES HERE.txt"
+            # Each core that is in the zip names its own version.
+            for core in $(unzip -Z1 "$zip" | grep -E '^cores/[a-z0-9]+_libretro\.' | sed 's|^cores/||'); do
+              unzip -p "$zip" cores/ABOUT-THE-CORE.txt | grep -q "^  $core: ..*" \
+                || { echo "$zip does not say which version of $core it holds"; exit 1; }
+            done
           done
           has omniboy-Windows-*.zip omniboy.exe
           has omniboy-Windows-*.zip cores/mgba_libretro.dll
           has omniboy-Windows-*.zip cores/desmume_libretro.dll
+          has omniboy-Windows-*.zip cores/azahar_libretro.dll
           has omniboy-Windows-*.zip windows/setup-account.cmd
           has omniboy-Windows-*.zip windows/remove-account.cmd
           has omniboy-Linux-*.zip omniboy
           has omniboy-Linux-*.zip cores/mgba_libretro.so
           has omniboy-Linux-*.zip cores/desmume_libretro.so
+          has omniboy-Linux-*.zip cores/azahar_libretro.so
           has omniboy-Linux-*.zip linux/install-session.sh
           has omniboy-macOS-*.zip omniboy
           has omniboy-macOS-*.zip cores/mgba_libretro.dylib
+          has omniboy-macOS-*.zip cores/desmume_libretro.dylib
+          has omniboy-macOS-*.zip cores/azahar_libretro.dylib
           # Nothing that is not ours to give away.
-          if unzip -Z1 '*.zip' | grep -iE '\.(gb|gbc|gba|sav|bin)$'; then
+          if unzip -Z1 '*.zip' | grep -q 'omniboy-data/'; then
+            echo "a zip holds a data folder"; exit 1
+          fi
+          if unzip -Z1 '*.zip' | grep -iE '\.(gb|gbc|sgb|gba|nds|3ds|cci|cxi|3dsx|sav|dsv|bin)$'; then
             echo "a zip holds a game, a save or a system file"; exit 1
           fi
       - uses: actions/upload-artifact@v4

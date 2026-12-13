@@ -181,6 +181,17 @@ pub trait GlHost {
     fn proc_address(&self, name: &CStr) -> *const c_void;
     /// The OpenGL version of the context, as (major, minor).
     fn version(&self) -> (u32, u32);
+    /// What draws: the graphics card's name as its driver gives it, or
+    /// nothing when the driver does not say.
+    fn name(&self) -> String {
+        String::new()
+    }
+    /// How many times finer than its own small picture a core may draw,
+    /// if it can: the screen has room for that many of its pixels each
+    /// way.
+    fn fineness(&self) -> u32 {
+        1
+    }
 }
 
 /// What a core asked for with its hardware rendering request.
@@ -389,6 +400,8 @@ struct Shared {
     gl_offered: bool,
     /// The OpenGL version of that context.
     gl_version: (u32, u32),
+    /// How many times finer than its own size the core may draw.
+    fineness: u32,
     /// What the core wanted the player to read, oldest first.
     messages: Vec<String>,
     hw_wanted: Option<HwWanted>,
@@ -416,10 +429,42 @@ const CORE_OPTIONS: [(&CStr, &CStr); 5] = [
     (c"desmume_cpu_mode", c"jit"),
 ];
 
+/// The finest a core is asked to draw: this many times its own size.
+pub const FINEST: u32 = 8;
+
+/// How many times finer than its own size the player wants games of the 3D
+/// handheld drawn, when they said so by setting OMNIBOY_3DS_SCALE (1 is
+/// the handheld's own size).
+pub fn fineness_wanted() -> Option<u32> {
+    let wanted = std::env::var("OMNIBOY_3DS_SCALE").ok()?;
+    wanted
+        .trim()
+        .parse()
+        .ok()
+        .filter(|n| (1..=FINEST).contains(n))
+}
+
 /// True when the player asked for the dual-screen core to draw with the
 /// graphics card, by setting OMNIBOY_DS_OPENGL.
 pub fn ds_opengl_wanted() -> bool {
     std::env::var_os("OMNIBOY_DS_OPENGL").is_some()
+}
+
+/// How many processor cores the dual-screen core is told to use: as many
+/// as the computer has, up to the four the core takes. Left to itself it
+/// draws its 3D pictures on one. OMNIBOY_DS_CORES names another number.
+fn ds_cores() -> &'static CStr {
+    let has = std::thread::available_parallelism().map_or(1, |n| n.get());
+    ds_cores_of(std::env::var("OMNIBOY_DS_CORES").ok().as_deref(), has)
+}
+
+fn ds_cores_of(wanted: Option<&str>, has: usize) -> &'static CStr {
+    const COUNTS: [&CStr; 4] = [c"1", c"2", c"3", c"4"];
+    let cores = wanted
+        .and_then(|w| w.trim().parse::<usize>().ok())
+        .filter(|n| (1..=COUNTS.len()).contains(n))
+        .unwrap_or(has);
+    COUNTS[cores.clamp(1, COUNTS.len()) - 1]
 }
 
 static SHARED: Mutex<Option<Shared>> = Mutex::new(None);
@@ -427,6 +472,21 @@ static SHARED: Mutex<Option<Shared>> = Mutex::new(None);
 /// The latest thing the core wanted the player to read.
 fn last_message() -> Option<String> {
     with_shared(|s| s.messages.last().cloned()).flatten()
+}
+
+/// Where a core sees the analogue stick when it is pushed part of the way:
+/// right and up are positive and 1.0 is as far as it goes. Cores count
+/// downwards as positive.
+fn stick_at(x: f32, y: f32) -> (i16, i16) {
+    let scale = |v: f32| {
+        let v = if v.is_finite() {
+            v.clamp(-1.0, 1.0)
+        } else {
+            0.0
+        };
+        (v * 32767.0).round() as i16
+    };
+    (scale(x), scale(-y))
 }
 
 fn with_shared<R>(f: impl FnOnce(&mut Shared) -> R) -> Option<R> {
@@ -536,6 +596,10 @@ unsafe extern "C" fn on_environment(cmd: c_uint, data: *mut c_void) -> bool {
                 var.value = c"enabled".as_ptr();
                 return true;
             }
+            if key == c"desmume_num_cores" {
+                var.value = ds_cores().as_ptr();
+                return true;
+            }
             if key == c"citra_graphics_api" {
                 // This core's graphics-card drawing needs OpenGL 4.3.
                 let enough = with_shared(|s| s.gl_offered && s.gl_version >= (4, 3));
@@ -545,6 +609,21 @@ unsafe extern "C" fn on_environment(cmd: c_uint, data: *mut c_void) -> bool {
                     c"Software"
                 }
                 .as_ptr();
+                return true;
+            }
+            if key == c"citra_resolution_factor" {
+                // Only the graphics card draws finer. Left to draw by
+                // itself, the core keeps to its own size.
+                const TIMES: [&CStr; FINEST as usize] =
+                    [c"1", c"2", c"3", c"4", c"5", c"6", c"7", c"8"];
+                let fine = with_shared(|s| {
+                    if s.gl_offered && s.gl_version >= (4, 3) {
+                        s.fineness.clamp(1, FINEST)
+                    } else {
+                        1
+                    }
+                });
+                var.value = TIMES[fine.unwrap_or(1) as usize - 1].as_ptr();
                 return true;
             }
             match CORE_OPTIONS.iter().find(|(k, _)| *k == key) {
@@ -770,6 +849,9 @@ impl Core {
                 save_dir: CString::new(data_dir.join("saves").to_string_lossy().as_bytes())?,
                 gl_offered: gl.is_some(),
                 gl_version: gl.as_ref().map_or((0, 0), |g| g.version()),
+                fineness: fineness_wanted()
+                    .or(gl.as_ref().map(|g| g.fineness()))
+                    .unwrap_or(1),
                 messages: Vec::new(),
                 hw_wanted: None,
                 hw: None,
@@ -947,6 +1029,13 @@ impl Core {
             }
         };
         with_shared(|s| s.stick = (axis(pad::LEFT, pad::RIGHT), axis(pad::UP, pad::DOWN)));
+    }
+
+    /// Pushes the analogue stick part of the way: right and up are
+    /// positive, and 1.0 is as far as it goes.
+    pub fn set_stick_at(&mut self, x: f32, y: f32) {
+        let at = stick_at(x, y);
+        with_shared(|s| s.stick = at);
     }
 
     /// Says where the game sees its working memory, for a core that
@@ -1192,5 +1281,32 @@ pub fn describe(core_path: &Path) -> Result<String> {
             text(info.library_name),
             text(info.library_version)
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_dual_screen_core_is_told_how_many_processor_cores_to_use() {
+        assert_eq!(ds_cores_of(None, 1), c"1");
+        assert_eq!(ds_cores_of(None, 3), c"3");
+        assert_eq!(ds_cores_of(None, 16), c"4", "four is all the core takes");
+        assert_eq!(ds_cores_of(None, 0), c"1");
+        assert_eq!(ds_cores_of(Some("1"), 16), c"1", "the player's own word");
+        assert_eq!(ds_cores_of(Some(" 2 "), 16), c"2");
+        assert_eq!(ds_cores_of(Some("9"), 2), c"2", "not a number it takes");
+        assert_eq!(ds_cores_of(Some("many"), 8), c"4");
+    }
+
+    #[test]
+    fn a_stick_pushed_part_of_the_way_is_told_to_the_core() {
+        assert_eq!(stick_at(0.0, 0.0), (0, 0));
+        assert_eq!(stick_at(1.0, 0.0), (0x7FFF, 0));
+        assert_eq!(stick_at(0.0, 1.0), (0, -0x7FFF), "up is the core's minus");
+        assert_eq!(stick_at(-0.5, -0.5), (-16384, 16384));
+        assert_eq!(stick_at(3.0, -3.0), (0x7FFF, 0x7FFF), "never past the end");
+        assert_eq!(stick_at(f32::NAN, f32::INFINITY), (0, 0));
     }
 }
