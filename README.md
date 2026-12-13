@@ -488,6 +488,16 @@ OMNIBOY_TEST_DS_CORE=/path/to/desmume_libretro.so \
 OMNIBOY_TEST_3DS_CORE=/path/to/azahar_libretro.so cargo test
 ```
 
+One test has the core for the 3D handheld draw with a graphics card that
+Omniboy lends it. It runs where `OMNIBOY_TEST_GL` is set as well, on a
+system that offers OpenGL 4.3. The build machines have no such graphics
+card, so the build workflow gives them Mesa's driver, which draws with
+the processor: Ubuntu's own on a virtual screen, and on Windows the
+[mesa-dist-win](https://github.com/pal1000/mesa-dist-win) build, whose
+`opengl32.dll` and `libgallium_wgl.dll` the test puts beside a copy of the
+program when `OMNIBOY_TEST_GL` names the folder they are in. That driver
+is for the test only and is in no package.
+
 Copying a cartridge can be tried without a reader or a cartridge. On
 Linux, make a pair of connected ports with
 `socat -d -d pty,raw,echo=0 pty,raw,echo=0`, stand a pretend reader with a

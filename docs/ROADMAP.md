@@ -144,7 +144,10 @@ Two rules hold for every version:
       screen.
 - [x] Cores that draw with the graphics card: Omniboy lends them an
       OpenGL context and reads the picture back (tried with the dual-screen
-      core's OpenGL mode, `OMNIBOY_DS_OPENGL=1`).
+      core's OpenGL mode, `OMNIBOY_DS_OPENGL=1`). Every build runs the
+      lending with the 3D handheld's core on Linux and on Windows, with a
+      driver that draws with the processor; no real graphics card has
+      been tried yet.
 - [x] Games for the 3D handheld that followed, on top of that, with the
       Azahar core: they start, with both screens, the pen and the Circle
       Pad (tried with a test program only). Only decrypted dumps of the
