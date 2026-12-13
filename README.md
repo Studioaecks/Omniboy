@@ -18,7 +18,11 @@ Supported so far, in English:
 
 Dual-screen games (`.nds` files: Diamond, Pearl, Platinum, HeartGold,
 SoulSilver, Black, White, Black 2, White 2 and any other) run too, with
-both screens shown one above the other. The mouse is the pen on the lower
+both screens shown one above the other. **Screens** in the Omniboy menu
+puts them side by side instead, the lower screen on the right, which
+makes each of them larger on a wide screen (half as large again on a
+1920 x 1080 one); the choice is kept, and goes for games of the 3D
+handheld as well. The mouse is the pen on the lower
 screen. Their bedroom PC is not built in: show it to Omniboy once with
 **Teach the PC**, described below. Their 3D pictures are drawn on up to
 four of the computer's processor cores at once; should that ever give
@@ -242,7 +246,7 @@ game.
 | X / Y | X / Y, in dual-screen and 3D games |
 | Q / E | L / R shoulder buttons |
 | Left Shift / Right Shift | Select / Start |
-| Esc | Omniboy menu: back to game, change game, earlier saves, volume, save and quit, power off |
+| Esc | Omniboy menu: back to game, change game, earlier saves, volume, the two screens stacked or side by side, save and quit, power off |
 | Volume keys | Omniboy's own volume, where the game is the way into the computer |
 | F11 | Fullscreen on or off |
 | Left click / right click | A / B |

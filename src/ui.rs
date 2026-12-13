@@ -262,6 +262,23 @@ pub fn banner_height(width: usize, height: usize) -> usize {
     3 * line_height(text_scale(width, height)) as usize
 }
 
+/// The two screens of a dual-screen game side by side. The core draws
+/// them as one picture of `fw` by `fh` pixels, one above the other: the
+/// upper half goes to the left and the lower half to the right, into
+/// `beside`. Returns the size of that picture, twice as wide and half as
+/// tall.
+pub fn side_by_side(frame: &[u32], fw: usize, fh: usize, beside: &mut Vec<u32>) -> (usize, usize) {
+    let half = fh / 2;
+    beside.clear();
+    beside.reserve(2 * fw * half);
+    let (upper, lower) = frame[..fw * half * 2].split_at(fw * half);
+    for (left, right) in upper.chunks_exact(fw).zip(lower.chunks_exact(fw)) {
+        beside.extend_from_slice(left);
+        beside.extend_from_slice(right);
+    }
+    (2 * fw, half)
+}
+
 /// Where a game picture of `fw` by `fh` pixels goes in a window: as large
 /// as `fit` allows, centred in what is left below the top `banner` rows.
 /// Returns (left, top, width, height), or None for an empty picture or
@@ -311,6 +328,40 @@ fn dim(colour: u32, brightness: u32) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn two_screens_are_put_side_by_side() {
+        use super::{Fit, picture_rect, side_by_side};
+        // A picture of two screens, 3 wide and 2 tall each: the upper
+        // one counts from 10, the lower one from 20.
+        let frame: Vec<u32> = (10..16).chain(20..26).collect();
+        let mut beside = vec![99; 3];
+        assert_eq!(side_by_side(&frame, 3, 4, &mut beside), (6, 2));
+        assert_eq!(
+            beside,
+            [10, 11, 12, 20, 21, 22, 13, 14, 15, 23, 24, 25],
+            "upper screen left, lower screen right, row by row"
+        );
+        // Done again into the same place, it is the same picture.
+        side_by_side(&frame, 3, 4, &mut beside);
+        assert_eq!(beside.len(), 12);
+        // An odd row at the bottom is left out, not read past.
+        let odd: Vec<u32> = (0..15).collect();
+        assert_eq!(side_by_side(&odd, 3, 5, &mut beside), (6, 2));
+        assert_eq!(beside, [0, 1, 2, 6, 7, 8, 3, 4, 5, 9, 10, 11]);
+
+        // Why: on a wide screen each of the two screens comes out
+        // larger. The dual-screen handheld's 256 x 192 screens on a
+        // 1920 x 1080 screen, in whole steps: twice the size stacked,
+        // three times side by side.
+        let stacked = picture_rect(1920, 1080, 256, 384, Fit::Whole, 0).unwrap();
+        let beside = picture_rect(1920, 1080, 512, 192, Fit::Whole, 0).unwrap();
+        assert_eq!((stacked.2 / 256, beside.2 / 512), (2, 3));
+        // On a small laptop screen both come out the same.
+        let stacked = picture_rect(1366, 768, 256, 384, Fit::Whole, 0).unwrap();
+        let beside = picture_rect(1366, 768, 512, 192, Fit::Whole, 0).unwrap();
+        assert_eq!((stacked.2 / 256, beside.2 / 512), (2, 2));
+    }
+
     #[test]
     fn a_picture_is_drawn_as_fine_as_fits_the_screen_whole_times() {
         use super::fineness;

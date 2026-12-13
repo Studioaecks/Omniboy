@@ -1530,10 +1530,11 @@ fn the_program_plays_in_its_window_and_closes_by_itself() {
 /// a real screen with nobody at the controls: `--keys` has Omniboy press
 /// the keys itself while `--frames` plays the game. The volume is turned
 /// down and kept, the game is started again from the save of an earlier
-/// day while the save of now is set aside, and another game is picked
-/// from the list.
+/// day while the save of now is set aside, another game is picked from
+/// the list, and a dual-screen game's screens are put side by side.
 ///
-/// Needs a screen, and OMNIBOY_TEST_CORE.
+/// Needs a screen, and OMNIBOY_TEST_CORE. The dual-screen part needs
+/// OMNIBOY_TEST_DS_CORE as well.
 #[test]
 fn the_program_goes_through_its_menu_by_itself() {
     use std::process::{Command, Stdio};
@@ -1561,15 +1562,15 @@ fn the_program_goes_through_its_menu_by_itself() {
     // first byte of its save and leaves the rest as it found it.
     std::fs::write(dir.join("games/Saver.gb"), tiny_saving_game()).unwrap();
     std::fs::write(dir.join("games/Other.gb"), tiny_clock_game()).unwrap();
-    // Plays Saver.gb for so many frames, pressing the keys meanwhile, and
+    // Plays a game for so many frames, pressing the keys meanwhile, and
     // returns what Omniboy said.
-    let play = |frames: &str, keys: &str| {
+    let play_with = |core: &Path, game: &str, frames: &str, keys: &str| {
         let said = dir.join("said.txt");
         let mut child = Command::new(&program)
             .arg("--windowed")
             .arg("--core")
-            .arg(&core_path)
-            .arg(dir.join("games/Saver.gb"))
+            .arg(core)
+            .arg(dir.join("games").join(game))
             .args(["--frames", frames, "--keys", keys])
             .stdout(Stdio::null())
             .stderr(std::fs::File::create(&said).unwrap())
@@ -1600,6 +1601,7 @@ fn the_program_goes_through_its_menu_by_itself() {
         );
         said
     };
+    let play = |frames: &str, keys: &str| play_with(&core_path, "Saver.gb", frames, keys);
     let data = dir.join("omniboy-data");
     let settings = || std::fs::read_to_string(data.join("config.toml")).unwrap();
 
@@ -1657,6 +1659,46 @@ fn the_program_goes_through_its_menu_by_itself() {
     assert!(data.join("saves/Other.sav").is_file(), "{said}");
     // Left in good order each time.
     assert!(!data.join("starting.txt").exists());
+
+    // The two screens of a dual-screen game. Its menu has Screens after
+    // the volume. Chosen once, the screens are side by side: a picture
+    // eight wide for every three tall, where it was two for every three.
+    if let Some(ds_core) = std::env::var_os("OMNIBOY_TEST_DS_CORE").map(PathBuf::from) {
+        std::fs::write(dir.join("games/Dual.nds"), tiny_dual_screen_game()).unwrap();
+        let keys = if sounds {
+            "Escape,Down,Down,Down,Down,Enter,Backspace"
+        } else {
+            "Escape,Down,Down,Down,Enter,Backspace"
+        };
+        // The picture's width and height in the window, from what
+        // Omniboy says as the screens are laid out anew.
+        let drawn = |said: &str, how: &str| -> (u32, u32) {
+            let line = said
+                .lines()
+                .find(|line| line.contains(how))
+                .unwrap_or_else(|| panic!("nothing about {how}:\n{said}"));
+            let mut numbers = line
+                .split(|ch: char| !ch.is_ascii_digit())
+                .filter_map(|word| word.parse::<u32>().ok());
+            (numbers.next().unwrap(), numbers.next().unwrap())
+        };
+        let said = play_with(&ds_core, "Dual.nds", "200", keys);
+        let (w, h) = drawn(&said, "drawn side by side");
+        assert!(w > 0 && w * 3 == h * 8, "{w} x {h}\n{said}");
+        assert!(settings().contains("side_by_side = true"), "{}", settings());
+        // It is kept: the game starts that way the next time, and the
+        // same keys put the screens back one above the other.
+        let said = play_with(&ds_core, "Dual.nds", "200", keys);
+        let (w, h) = drawn(&said, "drawn one above the other");
+        assert!(w > 0 && w * 3 == h * 2, "{w} x {h}\n{said}");
+        assert!(
+            settings().contains("side_by_side = false"),
+            "{}",
+            settings()
+        );
+    } else {
+        eprintln!("OMNIBOY_TEST_DS_CORE is not set, skipping the two screens");
+    }
 
     // Keys that leave Omniboy outside the game, where the run cannot
     // come to its end, are given up after ten seconds, as a failure.

@@ -202,6 +202,9 @@ struct Config {
     /// Omniboy's own volume, from 0 (silent) to 10 (as loud as the system
     /// is set). Not there until the player has changed it.
     volume: Option<u8>,
+    /// The two screens of a dual-screen game are drawn side by side, not
+    /// one above the other. Not there until the player has chosen.
+    side_by_side: Option<bool>,
 }
 
 /// The loudest step of the volume, also without sound built in.
@@ -1380,14 +1383,21 @@ impl Mouse {
 
     /// Where the pen touches the game picture, when the left button is
     /// down on the lower screen. `picture` is the picture's place in the
-    /// window as (left, top, width, height). The answer is a fraction of
-    /// the whole picture, both screens together.
-    fn pen(&self, picture: (f64, f64, f64, f64)) -> Option<(f64, f64)> {
+    /// window as (left, top, width, height), and `beside` says that the
+    /// lower screen is drawn to the right of the upper one. The answer is
+    /// a fraction of the picture as the core has it, both screens
+    /// together and one above the other.
+    fn pen(&self, picture: (f64, f64, f64, f64), beside: bool) -> Option<(f64, f64)> {
         self.origin?;
         let (left, top, width, height) = picture;
         let x = (self.at.0 - left) / width;
         let y = (self.at.1 - top) / height;
-        ((0.0..1.0).contains(&x) && (0.5..1.0).contains(&y)).then_some((x, y))
+        if beside {
+            ((0.5..1.0).contains(&x) && (0.0..1.0).contains(&y))
+                .then_some(((x - 0.5) * 2.0, 0.5 + y / 2.0))
+        } else {
+            ((0.0..1.0).contains(&x) && (0.5..1.0).contains(&y)).then_some((x, y))
+        }
     }
 
     /// Call once per emulated frame.
@@ -1412,6 +1422,9 @@ enum Item {
     Earlier,
     /// Omniboy's own volume, turned with left and right.
     Volume,
+    /// A dual-screen game's two screens: one above the other, or side
+    /// by side.
+    Screens,
 }
 
 impl Item {
@@ -1427,6 +1440,7 @@ impl Item {
             Item::Teach => "Teach the PC",
             Item::Earlier => "Earlier saves",
             Item::Volume => "Volume",
+            Item::Screens => "Screens: stacked",
         }
     }
 
@@ -1462,10 +1476,13 @@ const GO_BACK: [&str; 2] = ["Start the game again from it?", "The save of now is
 /// Rows of the list of earlier saves that fit in its box.
 const EARLIER_ROWS: usize = 6;
 
+/// What the entry for the two screens says while they are side by side.
+const SCREENS_BESIDE: &str = "Screens: side by side";
+
 /// The menu for this situation. `as_desktop` is true when Omniboy is what
-/// this account signs in to, and `earlier` when the game has saves of
-/// earlier days to go back to.
-fn menu_items(as_desktop: bool, teachable: bool, earlier: bool) -> Vec<Item> {
+/// this account signs in to, `earlier` when the game has saves of earlier
+/// days to go back to, and `two_screens` when it is a dual-screen game.
+fn menu_items(as_desktop: bool, teachable: bool, earlier: bool, two_screens: bool) -> Vec<Item> {
     let mut items = vec![Item::Back, Item::ChangeGame];
     if teachable {
         items.push(Item::Teach);
@@ -1475,6 +1492,9 @@ fn menu_items(as_desktop: bool, teachable: bool, earlier: bool) -> Vec<Item> {
     }
     if cfg!(feature = "audio") {
         items.push(Item::Volume);
+    }
+    if two_screens {
+        items.push(Item::Screens);
     }
     items.push(if as_desktop {
         Item::SignOut
@@ -1608,6 +1628,9 @@ struct App {
     gamepads: Option<gamepad::Gamepads>,
     /// True when this account signs in to Omniboy instead of a desktop.
     as_desktop: bool,
+    /// The picture of a game's two screens put side by side, kept from
+    /// one frame to the next so that it is not made anew each time.
+    two_beside: Vec<u32>,
     /// The computer's battery as it was at the last look, and the frames
     /// since then.
     battery: Option<status::Battery>,
@@ -2028,14 +2051,9 @@ impl App {
             | Screen::Twice => {}
             Screen::Playing => {
                 let injected = self.session.as_mut().and_then(|s| s.typist_step());
-                let dual = self.session.as_ref().is_some_and(|s| {
-                    matches!(
-                        s.info.platform,
-                        Platform::DualScreen | Platform::DualScreen3D
-                    )
-                });
-                let mouse = if dual {
-                    let pen = self.picture().and_then(|p| self.mouse.pen(p));
+                let mouse = if self.two_screens() {
+                    let beside = self.beside();
+                    let pen = self.picture().and_then(|p| self.mouse.pen(p, beside));
                     if let Some(s) = self.session.as_mut() {
                         s.core.set_touch(pen);
                     }
@@ -2306,6 +2324,21 @@ impl App {
             }
             // Turned with left and right; choosing it does nothing.
             Item::Volume => return,
+            Item::Screens => {
+                let beside = !self.beside();
+                self.config.side_by_side = Some(beside);
+                self.places.save_config(&self.config);
+                let (w, h) = self.picture().map_or((0, 0), |p| (p.2 as u32, p.3 as u32));
+                report!(
+                    "the two screens are drawn {}, {w} x {h} in the window",
+                    if beside {
+                        "side by side"
+                    } else {
+                        "one above the other"
+                    }
+                );
+                return;
+            }
         };
         self.screen = match item {
             Item::Back | Item::Teach => Screen::Playing,
@@ -2318,7 +2351,27 @@ impl App {
 
     /// The menu as it is for the running game.
     fn menu(&self) -> Vec<Item> {
-        menu_items(self.as_desktop, self.teachable(), !self.earlier.is_empty())
+        menu_items(
+            self.as_desktop,
+            self.teachable(),
+            !self.earlier.is_empty(),
+            self.two_screens(),
+        )
+    }
+
+    /// True while a game with two screens is running.
+    fn two_screens(&self) -> bool {
+        self.session.as_ref().is_some_and(|s| {
+            matches!(
+                s.info.platform,
+                Platform::DualScreen | Platform::DualScreen3D
+            )
+        })
+    }
+
+    /// True when the running game's two screens are drawn side by side.
+    fn beside(&self) -> bool {
+        self.config.side_by_side == Some(true) && self.two_screens()
     }
 
     /// Starts the running game again from one of its earlier saves. The
@@ -2423,6 +2476,11 @@ impl App {
     fn picture(&self) -> Option<(f64, f64, f64, f64)> {
         let size = self.gfx.as_ref()?.window.inner_size();
         let (fw, fh) = self.session.as_ref()?.core.with_frame(|_, w, h| (w, h));
+        let (fw, fh) = if self.beside() {
+            (2 * fw, fh / 2)
+        } else {
+            (fw, fh)
+        };
         let (width, height) = (size.width as usize, size.height as usize);
         let banner = self.banner(width, height);
         let (x, y, w, h) = ui::picture_rect(width, height, fw, fh, self.fit(), banner)?;
@@ -2889,6 +2947,7 @@ impl App {
     fn draw(&mut self) -> Result<()> {
         let menu = self.menu();
         let picture_fit = self.fit();
+        let beside = self.beside();
         let banner = self
             .gfx
             .as_ref()
@@ -2919,9 +2978,14 @@ impl App {
             _ => 256,
         };
         match &self.session {
-            Some(s) => s
-                .core
-                .with_frame(|frame, fw, fh| c.game(frame, fw, fh, brightness, picture_fit, banner)),
+            Some(s) => s.core.with_frame(|frame, fw, fh| {
+                if beside && fh >= 2 && frame.len() >= fw * fh {
+                    let (fw, fh) = ui::side_by_side(frame, fw, fh, &mut self.two_beside);
+                    c.game(&self.two_beside, fw, fh, brightness, picture_fit, banner)
+                } else {
+                    c.game(frame, fw, fh, brightness, picture_fit, banner)
+                }
+            }),
             None => c.fill(ui::INK),
         }
 
@@ -3059,7 +3123,11 @@ impl App {
                         if i == selected {
                             c.text(bx + 4 * line / 2, y, scale, colour, ">");
                         }
-                        c.text(bx + 4 * line, y, scale, colour, item.label());
+                        let label = match item {
+                            Item::Screens if beside => SCREENS_BESIDE,
+                            item => item.label(),
+                        };
+                        c.text(bx + 4 * line, y, scale, colour, label);
                         if *item == Item::Volume {
                             let x = bx + 4 * line + (item.label().len() as i32 + 1) * 8 * scale;
                             let step = if self.sound_off {
@@ -3652,6 +3720,7 @@ fn run() -> Result<()> {
         #[cfg(feature = "gamepad")]
         gamepads: gamepad::Gamepads::open(),
         as_desktop,
+        two_beside: Vec::new(),
         battery: status::battery(),
         battery_looked: 0,
         sound_off: false,
@@ -4226,12 +4295,12 @@ mod menu_tests {
             assert_eq!(items.contains(&Item::Volume), sounds, "{items:?}");
             items.into_iter().filter(|i| *i != Item::Volume).collect()
         };
-        let normal = without_volume(menu_items(false, false, false));
+        let normal = without_volume(menu_items(false, false, false, false));
         assert_eq!(
             &normal[..4],
             [Item::Back, Item::ChangeGame, Item::Quit, Item::PowerOff]
         );
-        let desktop = without_volume(menu_items(true, false, false));
+        let desktop = without_volume(menu_items(true, false, false, false));
         assert_eq!(
             &desktop[..4],
             [Item::Back, Item::ChangeGame, Item::SignOut, Item::PowerOff]
@@ -4246,16 +4315,56 @@ mod menu_tests {
         // fullest menu with the line for the time below it still fits
         // the smallest window, which is twenty-four lines tall.
         assert!(!normal.contains(&Item::Earlier));
-        let fullest = menu_items(false, true, true);
+        let fullest = menu_items(false, true, true, true);
         assert_eq!(
             &fullest[..4],
             [Item::Back, Item::ChangeGame, Item::Teach, Item::Earlier]
         );
-        assert!(fullest.len() <= 8, "{fullest:?}");
-        // The volume comes before the entries that leave the game.
+        assert!(fullest.len() <= 9, "{fullest:?}");
+        // Only a game with two screens is asked how to lay them out.
+        assert!(fullest.contains(&Item::Screens));
+        assert!(!menu_items(false, true, true, false).contains(&Item::Screens));
+        // The volume and the screens come before the entries that
+        // leave the game.
         if let Some(at) = fullest.iter().position(|i| *i == Item::Volume) {
-            assert_eq!(fullest[at + 1], Item::Quit);
+            assert_eq!(fullest[at + 1..at + 3], [Item::Screens, Item::Quit]);
         }
+    }
+
+    #[test]
+    fn the_pen_finds_the_lower_screen_wherever_it_is_drawn() {
+        // A picture of both screens at (100, 50), 400 wide and 600 tall
+        // when stacked, 800 wide and 300 tall side by side.
+        let stacked = (100.0, 50.0, 400.0, 600.0);
+        let beside = (100.0, 50.0, 800.0, 300.0);
+        let pen_at = |at: (f64, f64), picture, side| {
+            let mouse = Mouse {
+                at,
+                origin: Some(at),
+                ..Mouse::default()
+            };
+            mouse.pen(picture, side)
+        };
+        // Stacked: the lower half is the touch screen.
+        assert_eq!(pen_at((300.0, 500.0), stacked, false), Some((0.5, 0.75)));
+        assert_eq!(pen_at((300.0, 200.0), stacked, false), None, "upper screen");
+        // Side by side: the right half is. Its middle is the middle of
+        // the lower screen as the core has it, and its corners are the
+        // lower screen's corners.
+        assert_eq!(pen_at((700.0, 200.0), beside, true), Some((0.5, 0.75)));
+        assert_eq!(pen_at((500.0, 50.0), beside, true), Some((0.0, 0.5)));
+        let (x, y) = pen_at((899.0, 349.0), beside, true).unwrap();
+        assert!(x > 0.99 && x < 1.0 && y > 0.99 && y < 1.0, "{x} {y}");
+        assert_eq!(pen_at((300.0, 200.0), beside, true), None, "upper screen");
+        assert_eq!(pen_at((950.0, 200.0), beside, true), None, "beside it");
+        // With the button up there is no pen.
+        let idle = Mouse {
+            at: (700.0, 200.0),
+            ..Mouse::default()
+        };
+        assert_eq!(idle.pen(beside, true), None);
+        // The entry's other wording fits the menu's box as well.
+        assert!(SCREENS_BESIDE.len() <= 22);
     }
 
     #[test]
@@ -4338,12 +4447,13 @@ mod menu_tests {
             Item::Teach,
             Item::Earlier,
             Item::Volume,
+            Item::Screens,
         ] {
             assert!(done_unattended(item), "{item:?}");
         }
         // Every entry a menu can hold is on one of the two lists.
         for as_desktop in [false, true] {
-            for item in menu_items(as_desktop, true, true) {
+            for item in menu_items(as_desktop, true, true, true) {
                 let safe = matches!(
                     item,
                     Item::Back
@@ -4352,6 +4462,7 @@ mod menu_tests {
                         | Item::Teach
                         | Item::Earlier
                         | Item::Volume
+                        | Item::Screens
                 );
                 assert_eq!(done_unattended(item), safe, "{item:?}");
             }
@@ -4404,6 +4515,7 @@ mod menu_tests {
             Item::Teach,
             Item::Earlier,
             Item::Volume,
+            Item::Screens,
         ] {
             assert!(item.label().len() <= 22, "{}", item.label());
             for line in item.question().into_iter().flatten() {

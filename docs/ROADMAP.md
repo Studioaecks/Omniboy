@@ -133,7 +133,9 @@ Two rules hold for every version:
       Alex's request; not yet tried with a real game). Its 3D pictures
       are drawn on up to four processor cores (a test program with a
       hundred screen-filling shapes a picture ran at 0.42 times full speed
-      on one core and 1.27 times on four).
+      on one core and 1.27 times on four). The two screens can be put
+      side by side from the menu, which makes each larger on a wide
+      screen.
 - [x] Cores that draw with the graphics card: Omniboy lends them an
       OpenGL context and reads the picture back (tried with the dual-screen
       core's OpenGL mode, `OMNIBOY_DS_OPENGL=1`).
