@@ -80,6 +80,10 @@ impl Canvas<'_> {
     /// Draws the game picture as large as `fit` allows, centred, on a dark
     /// surround. `brightness` runs from 0 (black) to 256. The top `banner`
     /// rows of the window are kept free of it.
+    ///
+    /// This runs for every frame over every pixel of the window, so on a
+    /// large screen it is most of what Omniboy itself costs: each pixel is
+    /// written once, and whatever repeats is worked out once and copied.
     pub fn game(
         &mut self,
         frame: &[u32],
@@ -89,37 +93,71 @@ impl Canvas<'_> {
         fit: Fit,
         banner: usize,
     ) {
-        self.fill(INK);
-        if frame.len() < fw * fh {
-            return;
-        }
-        let Some((ox, oy, dw, dh)) = picture_rect(self.width, self.height, fw, fh, fit, banner)
-        else {
+        let place = (frame.len() >= fw * fh)
+            .then(|| picture_rect(self.width, self.height, fw, fh, fit, banner))
+            .flatten();
+        let Some((ox, oy, dw, dh)) = place else {
+            self.fill(INK);
             return;
         };
+        // The part of the picture that is inside the window: all of it,
+        // unless the window is smaller than the game's own picture.
+        let (ox, oy) = (ox.min(self.width), oy.min(self.height));
+        let (w, h) = (dw.min(self.width - ox), dh.min(self.height - oy));
+        self.surround(ox, oy, w, h);
         if dw % fw != 0 || dh % fh != 0 || dw / fw != dh / fh {
-            self.game_smoothed(frame, fw, fh, (ox, oy, dw, dh), brightness);
+            self.game_smoothed(frame, fw, fh, (ox, oy, dw, dh), (w, h), brightness);
             return;
         }
+        // Every game pixel is a square: a row of the game is drawn once
+        // and copied down the height of its squares.
         let scale = dw / fw;
-        for y in 0..dh.min(self.height) {
-            let src = &frame[(y / scale) * fw..(y / scale + 1) * fw];
-            let row = &mut self.pixels[(oy + y) * self.width..(oy + y + 1) * self.width];
-            for x in 0..dw.min(self.width) {
-                row[ox + x] = dim(src[x / scale], brightness);
+        for (line, source) in frame.chunks_exact(fw).take(fh).enumerate() {
+            let top = line * scale;
+            if top >= h {
+                break;
+            }
+            let start = (oy + top) * self.width + ox;
+            let squares = self.pixels[start..start + w].chunks_mut(scale);
+            if brightness >= 256 {
+                for (square, &colour) in squares.zip(source) {
+                    square.fill(colour);
+                }
+            } else {
+                for (square, &colour) in squares.zip(source) {
+                    square.fill(dim(colour, brightness));
+                }
+            }
+            for below in 1..scale.min(h - top) {
+                self.pixels
+                    .copy_within(start..start + w, start + below * self.width);
             }
         }
     }
 
+    /// Fills the window around a picture of `w` by `h` pixels whose corner
+    /// is at (`x`, `y`), and leaves the picture's own place alone.
+    fn surround(&mut self, x: usize, y: usize, w: usize, h: usize) {
+        let width = self.width;
+        self.pixels[..y * width].fill(INK);
+        for row in self.pixels[y * width..(y + h) * width].chunks_exact_mut(width) {
+            row[..x].fill(INK);
+            row[x + w..].fill(INK);
+        }
+        self.pixels[(y + h) * width..].fill(INK);
+    }
+
     /// Draws the game picture at a size that is not a whole multiple of
     /// its own: every screen pixel is blended from the four game pixels
-    /// around the spot it shows.
+    /// around the spot it shows. `(w, h)` is how much of the drawn size
+    /// is inside the window.
     fn game_smoothed(
         &mut self,
         frame: &[u32],
         fw: usize,
         fh: usize,
         (ox, oy, dw, dh): (usize, usize, usize, usize),
+        (w, h): (usize, usize),
         brightness: u32,
     ) {
         // For a pixel of the drawn picture: the game pixel before the spot
@@ -131,18 +169,66 @@ impl Canvas<'_> {
             let second = (first + 1).min(source - 1);
             (first, second, (pos % 256) as u32)
         };
-        let across: Vec<(usize, usize, u32)> = (0..dw.min(self.width.saturating_sub(ox)))
-            .map(|x| spot(x, dw, fw))
-            .collect();
-        for y in 0..dh.min(self.height.saturating_sub(oy)) {
+        let across: Vec<(usize, usize, u32)> = (0..w).map(|x| spot(x, dw, fw)).collect();
+        let place = |y: usize| (oy + y) * self.width + ox;
+        if dh < fh {
+            // Drawn smaller, no row of the game shows twice: each pixel
+            // is blended straight from the picture.
+            for y in 0..h {
+                let (y0, y1, down) = spot(y, dh, fh);
+                let upper = &frame[y0 * fw..(y0 + 1) * fw];
+                let lower = &frame[y1 * fw..(y1 + 1) * fw];
+                let start = place(y);
+                let row = self.pixels[start..start + w].iter_mut();
+                for (out, &(x0, x1, along)) in row.zip(&across) {
+                    let top = blend(upper[x0], upper[x1], along);
+                    let bottom = blend(lower[x0], lower[x1], along);
+                    *out = dim(blend(top, bottom, down), brightness);
+                }
+            }
+            return;
+        }
+        // A row of the game stretched to the drawn width. A picture drawn
+        // larger shows each of its rows on several rows of the screen, so
+        // the two rows a screen row lies between are kept from one screen
+        // row to the next.
+        let stretch = |row: usize, into: &mut Vec<u32>| {
+            let line = &frame[row * fw..(row + 1) * fw];
+            into.clear();
+            into.extend(
+                across
+                    .iter()
+                    .map(|&(x0, x1, along)| blend(line[x0], line[x1], along)),
+            );
+        };
+        let (mut upper, mut lower) = (Vec::with_capacity(w), Vec::with_capacity(w));
+        let (mut upper_is, mut lower_is) = (None, None);
+        for y in 0..h {
             let (y0, y1, down) = spot(y, dh, fh);
-            let upper = &frame[y0 * fw..(y0 + 1) * fw];
-            let lower = &frame[y1 * fw..(y1 + 1) * fw];
-            let row = &mut self.pixels[(oy + y) * self.width + ox..];
-            for (out, &(x0, x1, along)) in row.iter_mut().zip(&across) {
-                let top = blend(upper[x0], upper[x1], along);
-                let bottom = blend(lower[x0], lower[x1], along);
-                *out = dim(blend(top, bottom, down), brightness);
+            if upper_is != Some(y0) {
+                if lower_is == Some(y0) {
+                    // The row below has become the row above.
+                    std::mem::swap(&mut upper, &mut lower);
+                    std::mem::swap(&mut upper_is, &mut lower_is);
+                } else {
+                    stretch(y0, &mut upper);
+                    upper_is = Some(y0);
+                }
+            }
+            if lower_is != Some(y1) {
+                stretch(y1, &mut lower);
+                lower_is = Some(y1);
+            }
+            let start = place(y);
+            let row = self.pixels[start..start + w].iter_mut();
+            if brightness >= 256 {
+                for ((out, &top), &bottom) in row.zip(&upper).zip(&lower) {
+                    *out = blend(top, bottom, down);
+                }
+            } else {
+                for ((out, &top), &bottom) in row.zip(&upper).zip(&lower) {
+                    *out = dim(blend(top, bottom, down), brightness);
+                }
             }
         }
     }
@@ -346,6 +432,107 @@ mod tests {
         c.game(&flat, 5, 3, 256, Fit::Fill, 0);
         assert!(pixels.iter().all(|&p| p == 0x336699 || p == INK));
         assert!(pixels.contains(&0x336699));
+    }
+
+    /// The game picture drawn the plain way, one pixel at a time: what
+    /// `Canvas::game` has to match, however it goes about it.
+    fn plainly(
+        frame: &[u32],
+        (fw, fh): (usize, usize),
+        (width, height): (usize, usize),
+        brightness: u32,
+        fit: Fit,
+        banner: usize,
+    ) -> Vec<u32> {
+        let mut out = vec![INK; width * height];
+        let Some((ox, oy, dw, dh)) = picture_rect(width, height, fw, fh, fit, banner) else {
+            return out;
+        };
+        let whole = dw % fw == 0 && dh % fh == 0 && dw / fw == dh / fh;
+        let spot = |at: usize, drawn: usize, source: usize| {
+            let pos = (((at * 2 + 1) * source * 256) / (drawn * 2)).saturating_sub(128);
+            let first = (pos / 256).min(source - 1);
+            (first, (first + 1).min(source - 1), (pos % 256) as u32)
+        };
+        for y in (0..dh).take_while(|y| oy + y < height) {
+            for x in (0..dw).take_while(|x| ox + x < width) {
+                let colour = if whole {
+                    frame[y * fh / dh * fw + x * fw / dw]
+                } else {
+                    let (x0, x1, along) = spot(x, dw, fw);
+                    let (y0, y1, down) = spot(y, dh, fh);
+                    let top = blend(frame[y0 * fw + x0], frame[y0 * fw + x1], along);
+                    let bottom = blend(frame[y1 * fw + x0], frame[y1 * fw + x1], along);
+                    blend(top, bottom, down)
+                };
+                out[(oy + y) * width + ox + x] = dim(colour, brightness);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn the_picture_is_the_same_as_drawn_one_pixel_at_a_time() {
+        // The handhelds' own sizes, the 3D one drawn twice as fine, and an
+        // odd one.
+        let pictures = [
+            (160, 144),
+            (240, 160),
+            (256, 384),
+            (400, 480),
+            (800, 960),
+            (7, 5),
+        ];
+        // Windows larger than the picture, smaller than it, narrow, tall,
+        // and next to nothing.
+        let windows = [
+            (640, 576),
+            (483, 331),
+            (100, 80),
+            (150, 768),
+            (801, 97),
+            (1, 1),
+        ];
+        let mut drawn = 0;
+        for (fw, fh) in pictures {
+            let frame: Vec<u32> = (0..fw * fh)
+                .map(|i| (i as u32).wrapping_mul(2_654_435_761) >> 8)
+                .collect();
+            for (width, height) in windows {
+                for fit in [Fit::Whole, Fit::Fill] {
+                    for banner in [0, 36] {
+                        for brightness in [256, 80] {
+                            // What the window held before must not show.
+                            let mut pixels = vec![0x00FF_00FF; width * height];
+                            let mut c = Canvas {
+                                pixels: &mut pixels,
+                                width,
+                                height,
+                            };
+                            c.game(&frame, fw, fh, brightness, fit, banner);
+                            let plain =
+                                plainly(&frame, (fw, fh), (width, height), brightness, fit, banner);
+                            assert!(
+                                pixels == plain,
+                                "{fw}x{fh} in {width}x{height}, {fit:?}, banner {banner}, \
+                                 brightness {brightness}"
+                            );
+                            drawn += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert_eq!(drawn, 6 * 6 * 2 * 2 * 2);
+        // A picture that is not all there is not drawn at all.
+        let mut pixels = vec![7u32; 64];
+        let mut c = Canvas {
+            pixels: &mut pixels,
+            width: 8,
+            height: 8,
+        };
+        c.game(&[0xFFFFFF; 3], 2, 2, 256, Fit::Whole, 0);
+        assert!(pixels.iter().all(|&p| p == INK));
     }
 
     #[test]
