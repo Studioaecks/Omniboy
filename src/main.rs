@@ -208,6 +208,9 @@ const SAVE_TROUBLE: &str = "The game cannot be saved here";
 const RECENT_GAMES: usize = 12;
 /// Rows of the game list that fit on the start screen.
 const LIST_ROWS: usize = 8;
+/// The most letters of a game's name the list shows, where the window
+/// has room for them.
+const LIST_WIDTH: usize = 40;
 /// The file in the data folder that says which zips hold a game.
 const ZIPS_KNOWN: &str = "zips.txt";
 
@@ -1391,6 +1394,9 @@ struct App {
     /// it is, because it is still encrypted.
     locked: Vec<bool>,
     pick: usize,
+    /// The picked game's place in the list, and for how many frames it
+    /// has been the picked one: a long name starts to run after a while.
+    picked_for: (usize, u32),
     /// A line for the player: an error, or a hint.
     note: Option<String>,
     /// What to say on the start screen about a settings file that could
@@ -1576,6 +1582,7 @@ impl App {
             .as_ref()
             .and_then(|last| self.games.iter().position(|p| p == last))
             .unwrap_or(0);
+        self.picked_for = (self.pick, 0);
         self.note = None;
         self.screen = Screen::NeedGame;
     }
@@ -1756,8 +1763,13 @@ impl App {
             self.mend_sound();
         }
         match self.screen {
-            Screen::NeedGame
-            | Screen::Menu { .. }
+            Screen::NeedGame => {
+                self.picked_for = match self.picked_for {
+                    (pick, frames) if pick == self.pick => (pick, frames.saturating_add(1)),
+                    _ => (self.pick, 0),
+                };
+            }
+            Screen::Menu { .. }
             | Screen::Choosing { .. }
             | Screen::Earlier { .. }
             | Screen::Twice => {}
@@ -2677,7 +2689,8 @@ impl App {
                         .saturating_sub(rows - 1)
                         .min(self.games.len() - rows);
                     let max = (c.width as i32 / (8 * scale)).max(12) as usize - 6;
-                    let left = (c.width as i32 - (max.min(30) as i32 + 3) * 8 * scale) / 2;
+                    let width = max.min(LIST_WIDTH);
+                    let left = (c.width as i32 - (width as i32 + 3) * 8 * scale) / 2;
                     for (row, game) in self.games.iter().skip(first).take(rows).enumerate() {
                         let y = top + (4 + row as i32) * line;
                         let picked = first + row == self.pick;
@@ -2689,13 +2702,19 @@ impl App {
                             .file_stem()
                             .map(|n| n.to_string_lossy().into_owned())
                             .unwrap_or_default();
-                        let width = max.min(30);
-                        let name = if self.locked.get(first + row) == Some(&true) {
-                            const MARK: &str = " (encrypted)";
-                            fit(&name, width.saturating_sub(MARK.len())) + MARK
+                        let locked = self.locked.get(first + row) == Some(&true);
+                        const MARK: &str = " (encrypted)";
+                        let width = width.saturating_sub(if locked { MARK.len() } else { 0 });
+                        // The picked game's name is shown whole, bit by
+                        // bit when it is long.
+                        let mut name = if picked {
+                            running(&plain(&name), width, self.picked_for.1).to_string()
                         } else {
                             fit(&name, width)
                         };
+                        if locked {
+                            name += MARK;
+                        }
                         c.text(left + 3 * 8 * scale, y, scale, colour, &name);
                     }
                     let below = top + (5 + rows as i32) * line;
@@ -2891,11 +2910,10 @@ fn wrap(text: &str, max: usize, most: usize) -> Vec<String> {
     lines
 }
 
-/// Shortens text to at most `max` characters. The built-in font only has
-/// plain ASCII, so other characters become question marks.
-fn fit(text: &str, max: usize) -> String {
-    let clean: String = text
-        .chars()
+/// Text in the letters the built-in font has: plain ASCII. Other
+/// characters become question marks.
+fn plain(text: &str) -> String {
+    text.chars()
         .map(|ch| {
             if ch.is_ascii() && !ch.is_ascii_control() {
                 ch
@@ -2903,12 +2921,39 @@ fn fit(text: &str, max: usize) -> String {
                 '?'
             }
         })
-        .collect();
+        .collect()
+}
+
+/// Shortens text to at most `max` characters, in the font's letters.
+fn fit(text: &str, max: usize) -> String {
+    let clean = plain(text);
     if clean.len() <= max {
         clean
     } else {
         format!("{}...", &clean[..max.saturating_sub(3)])
     }
+}
+
+/// How long the picked game's name stands still at its beginning and at
+/// its end, in frames, when it is too long for the list.
+const NAME_RESTS: u32 = 60;
+/// Frames for each letter such a name moves on by.
+const NAME_STEP: u32 = 8;
+
+/// The `width` letters shown of a name that is longer than that: the name
+/// runs through from its beginning to its end and starts over, so that
+/// games that differ only late in a long name can be told apart. `since`
+/// counts the frames since the game was picked, and `name` is in the
+/// font's letters.
+fn running(name: &str, width: usize, since: u32) -> &str {
+    let over = name.len().saturating_sub(width);
+    if over == 0 || !name.is_ascii() {
+        return name;
+    }
+    let run = over as u32 * NAME_STEP;
+    let at = since % (NAME_RESTS + run + NAME_RESTS);
+    let from = (at.saturating_sub(NAME_RESTS) / NAME_STEP).min(over as u32) as usize;
+    &name[from..from + width]
 }
 
 impl ApplicationHandler for App {
@@ -3249,6 +3294,7 @@ fn run() -> Result<()> {
         games: Vec::new(),
         locked: Vec::new(),
         pick: 0,
+        picked_for: (0, 0),
         note: None,
         config_note,
         unsaved: Unsaved::default(),
@@ -3631,6 +3677,46 @@ mod tests {
 #[cfg(test)]
 mod list_tests {
     use super::*;
+
+    #[test]
+    fn a_long_name_runs_through_the_list_from_beginning_to_end() {
+        let name = "Legend of Zelda, The - Link's Awakening DX (USA, Europe) (Rev 2)";
+        let width = 30;
+        // Short enough: as it is, whenever.
+        assert_eq!(running("Yellow", width, 500), "Yellow");
+        assert_eq!(running(name, name.len(), 500), name);
+        // It rests at its beginning for a second.
+        assert_eq!(running(name, width, 0), &name[..30]);
+        assert_eq!(running(name, width, NAME_RESTS - 1), &name[..30]);
+        // Then it moves on a letter at a time.
+        assert_eq!(running(name, width, NAME_RESTS + NAME_STEP), &name[1..31]);
+        assert_eq!(
+            running(name, width, NAME_RESTS + 5 * NAME_STEP + 3),
+            &name[5..35]
+        );
+        // To its end, where it rests, and then it starts over.
+        let over = (name.len() - width) as u32;
+        let end = NAME_RESTS + over * NAME_STEP;
+        assert_eq!(running(name, width, end), &name[name.len() - 30..]);
+        assert_eq!(
+            running(name, width, end + NAME_RESTS - 1),
+            &name[name.len() - 30..]
+        );
+        assert_eq!(running(name, width, end + NAME_RESTS), &name[..30]);
+        // Every moment shows exactly as many letters as fit, and all of
+        // the name is seen in one round.
+        let mut seen = vec![false; name.len()];
+        for since in 0..end + NAME_RESTS {
+            let shown = running(name, width, since);
+            assert_eq!(shown.len(), width);
+            let from = name.find(shown).unwrap();
+            seen[from..from + width].fill(true);
+        }
+        assert!(seen.iter().all(|&seen| seen));
+        // A name in other letters is shown in the font's own.
+        assert_eq!(plain("Pok\u{e9}mon \u{65e5}\u{672c}"), "Pok?mon ??");
+        assert_eq!(running(&plain("\u{65e5}\u{672c}\u{8a9e}abc"), 4, 0), "???a");
+    }
 
     #[test]
     fn a_long_list_is_skipped_through_by_first_letter() {

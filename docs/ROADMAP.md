@@ -70,7 +70,8 @@ Two rules hold for every version:
 - [x] A library of thousands of games: the list is there at once (six
       thousand games took a second to list and take a fiftieth of that),
       each zip is opened only once, and the list is paged through and
-      skipped through by first letter.
+      skipped through by first letter. The picked game's name runs
+      through the list when it is too long for it.
 - [x] A game kept in a zip plays straight out of it: Game Boy, Color,
       Advance and dual-screen games, one game to a zip. The zip is only
       read.

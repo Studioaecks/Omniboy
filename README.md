@@ -153,9 +153,12 @@ compatible with.
 
    In a long list, Page Up and Page Down move a screenful, Home and End
    go to either end, and the left and right arrows (or left and right on
-   a controller) skip to the next first letter. A library of thousands
-   is listed at once; Omniboy notes in `omniboy-data/zips.txt` which zips
-   hold a game, so that it opens each zip only once.
+   a controller) skip to the next first letter. A name too long for the
+   list runs through it from beginning to end while its game is the
+   picked one, so games that differ only at the end of a long name can
+   be told apart. A library of thousands is listed at once; Omniboy
+   notes in `omniboy-data/zips.txt` which zips hold a game, so that it
+   opens each zip only once.
 
    Games and folders may be named in any language and alphabet.
 
